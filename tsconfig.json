@@ -9,6 +9,7 @@
             "node",
             "mocha"
         ],
+        "typeRoots": ["./node_modules/@types", "../node_modules/@types"],
         "sourceMap": true,
         "rootDir": "src",
         "strict": true, /* enable all strict type-checking options */
