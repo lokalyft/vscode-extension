@@ -2,6 +2,41 @@
 
 lokalyft is a Visual Studio Code extension that provides enhanced local development capabilities.
 
+## Clone and set up repositories
+
+Run **Lokalyft: Open Configuration** from the Command Palette to open the shared configuration. On first use, Lokalyft copies the bundled example to its user storage. Edit and save it to configure your repositories:
+
+```json
+{
+  "repositories": [
+    {
+      "name": "frontend",
+      "mainBranch": "main",
+      "url": "https://github.com/example/frontend.git",
+      "packageManager": "pnpm"
+    },
+    {
+      "name": "backend",
+      "mainBranch": "master",
+      "url": "git@github.com:example/backend.git",
+      "packageManager": "npm"
+    }
+  ]
+}
+```
+
+Run **Lokalyft: Clone and Set Up Repositories** from the Command Palette, and select the parent folder where the repositories should be cloned. The command works without an open workspace. It clones each repository into a folder named `name`, switches to `mainBranch`, and runs the configured package manager's `install` command.
+
+The configuration is shared across workspaces on the extension host and is not overwritten by extension updates. Existing workspace `.lokalyft.json` files are not used; copy their contents into the shared configuration if needed. If a workspace is open, it must be trusted before running setup.
+
+Git and the chosen package managers must be installed and available on the extension host's PATH. Repository authentication must already be configured. Installing packages can execute scripts from the repositories; only run this command for repositories you trust.
+
+Existing destination folders are not overwritten. If a command fails, setup stops and the Lokalyft output channel shows details. Previously cloned folders, including a partially cloned or installed repository, remain in place; remove or relocate them before retrying.
+
+## Packaging
+
+Run `pnpm run vsix` to build the extension and create a `.vsix` file.
+
 ## Features
 
 - Improved local development workflow

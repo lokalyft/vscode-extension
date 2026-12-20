@@ -1,7 +1,8 @@
 {
   "name": "lokalyft",
+  "publisher": "lokalyft",
   "displayName": "lokalyft",
-  "description": "lokalyft",
+  "description": "Provides enhanced local development capabilities.",
   "version": "0.0.1",
   "engines": {
     "vscode": "^1.150.0"
@@ -11,11 +12,19 @@
   ],
   "activationEvents": [],
   "main": "./dist/extension.js",
+  "files": [
+    "dist/extension.js",
+    ".lokalyft.json"
+  ],
   "contributes": {
     "commands": [
       {
-        "command": "lokalyft.helloWorld",
-        "title": "Hello World"
+        "command": "lokalyft.openConfiguration",
+        "title": "Lokalyft: Open Configuration"
+      },
+      {
+        "command": "lokalyft.setupRepositories",
+        "title": "Lokalyft: Clone and Set Up Repositories"
       }
     ]
   },
@@ -26,6 +35,7 @@
     "watch:esbuild": "node esbuild.js --watch",
     "watch:tsc": "tsc --noEmit --watch --project tsconfig.json",
     "package": "pnpm run check-types && pnpm run lint && node esbuild.js --production",
+    "vsix": "vsce package --no-dependencies",
     "compile-tests": "tsc -p . --outDir out",
     "watch-tests": "tsc -p . -w --outDir out",
     "pretest": "pnpm run compile-tests && pnpm run compile && pnpm run lint",
@@ -39,6 +49,7 @@
     "@types/vscode": "^1.150.0",
     "@vscode/test-cli": "^0.0.15",
     "@vscode/test-electron": "^3.1.0",
+    "@vscode/vsce": "^4.1.1",
     "esbuild": "^0.28.2",
     "eslint": "^10.17.0",
     "npm-run-all": "^4.1.5",
