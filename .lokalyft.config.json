@@ -1,0 +1,21 @@
+{
+  "repositoryDirectory": "",
+  "repositories": [
+    {
+      "name": "react-vite-host",
+      "mainBranch": "main",
+      "url": "https://github.com/lokalyft/react-vite-host.git",
+      "packageManager": "npm",
+      "directory": "",
+      "runCommand": "dev"
+    },
+    {
+      "name": "react-vite-app",
+      "mainBranch": "main",
+      "url": "https://github.com/lokalyft/react-vite-app.git",
+      "packageManager": "pnpm",
+      "directory": "",
+      "runCommand": "dev"
+    }
+  ]
+}

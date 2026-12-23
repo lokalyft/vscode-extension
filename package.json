@@ -14,7 +14,7 @@
   "main": "./dist/extension.js",
   "files": [
     "dist/extension.js",
-    ".lokalyft.json"
+    ".lokalyft.config.json"
   ],
   "contributes": {
     "commands": [
@@ -25,6 +25,18 @@
       {
         "command": "lokalyft.setupRepositories",
         "title": "Lokalyft: Clone and Set Up Repositories"
+      },
+      {
+        "command": "lokalyft.runApps",
+        "title": "Lokalyft: Run Apps"
+      },
+      {
+        "command": "lokalyft.updateRepositoryDirectory",
+        "title": "Lokalyft: Update Repository Root Folder"
+      },
+      {
+        "command": "lokalyft.updateRepositoryPath",
+        "title": "Lokalyft: Update Individual Repository Folder"
       }
     ]
   },

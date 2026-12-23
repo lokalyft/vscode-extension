@@ -8,30 +8,43 @@ Run **Lokalyft: Open Configuration** from the Command Palette to open the shared
 
 ```json
 {
+  "repositoryDirectory": "",
   "repositories": [
     {
       "name": "frontend",
       "mainBranch": "main",
       "url": "https://github.com/example/frontend.git",
-      "packageManager": "pnpm"
+      "packageManager": "pnpm",
+      "directory": "",
+      "runCommand": "dev"
     },
     {
       "name": "backend",
       "mainBranch": "master",
       "url": "git@github.com:example/backend.git",
-      "packageManager": "npm"
+      "packageManager": "npm",
+      "directory": "",
+      "runCommand": "start"
     }
   ]
 }
 ```
 
-Run **Lokalyft: Clone and Set Up Repositories** from the Command Palette, and select the parent folder where the repositories should be cloned. The command works without an open workspace. It clones each repository into a folder named `name`, switches to `mainBranch`, and runs the configured package manager's `install` command.
+`repositoryDirectory` is empty until a repository root is selected. Run **Lokalyft: Clone and Set Up Repositories** from the Command Palette and select the parent folder where repositories should be cloned. The selected path is saved to `repositoryDirectory` in the shared configuration. The command works without an open workspace. It clones each repository into a folder named `name`, switches to `mainBranch`, and runs the configured package manager's `install` command.
 
-The configuration is shared across workspaces on the extension host and is not overwritten by extension updates. Existing workspace `.lokalyft.json` files are not used; copy their contents into the shared configuration if needed. If a workspace is open, it must be trusted before running setup.
+The configuration is shared across workspaces on the extension host and is not overwritten by extension updates. Existing workspace `.lokalyft.config.json` files are not used; copy their contents into the shared configuration if needed. If a workspace is open, it must be trusted before running setup.
 
 Git and the chosen package managers must be installed and available on the extension host's PATH. Repository authentication must already be configured. Installing packages can execute scripts from the repositories; only run this command for repositories you trust.
 
 Existing destination folders are not overwritten. If a command fails, setup stops and the Lokalyft output channel shows details. Previously cloned folders, including a partially cloned or installed repository, remain in place; remove or relocate them before retrying.
+
+To change where all configured repositories are located, run **Lokalyft: Update Repository Root Folder** and select their new shared parent folder. This updates `repositoryDirectory` in the configuration; it does not move repositories.
+
+To set or change one repository's folder independently, run **Lokalyft: Update Individual Repository Folder**, choose the repository, then choose its folder. This saves an absolute `directory` path on that repository. An individual `directory` overrides `repositoryDirectory` for that repository; leave it empty to use the shared root.
+
+## Run configured apps
+
+Run **Lokalyft: Run Apps** from the Command Palette. Lokalyft uses each repository's `directory` if set, otherwise it uses `repositoryDirectory/name`. If neither is configured for a repository, an error offers commands to select a shared root or an individual repository folder. The command opens a separate integrated terminal for each repository and runs `<packageManager> run <runCommand>`. Set `runCommand` to a package script name (letters, numbers, underscores, dots, colons or hyphens, beginning with a letter, number or underscore); it defaults to `dev` when omitted. All configured repository folders must already exist.
 
 ## Packaging
 
