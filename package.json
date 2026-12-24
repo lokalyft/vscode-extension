@@ -31,6 +31,10 @@
         "title": "Lokalyft: Run Apps"
       },
       {
+        "command": "lokalyft.stopApps",
+        "title": "Lokalyft: Stop Apps"
+      },
+      {
         "command": "lokalyft.updateRepositoryDirectory",
         "title": "Lokalyft: Update Repository Root Folder"
       },

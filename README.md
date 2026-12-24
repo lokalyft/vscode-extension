@@ -44,7 +44,7 @@ To set or change one repository's folder independently, run **Lokalyft: Update I
 
 ## Run configured apps
 
-Run **Lokalyft: Run Apps** from the Command Palette. Lokalyft uses each repository's `directory` if set, otherwise it uses `repositoryDirectory/name`. If neither is configured for a repository, an error offers commands to select a shared root or an individual repository folder. The command opens a separate integrated terminal for each repository and runs `<packageManager> run <runCommand>`. Set `runCommand` to a package script name (letters, numbers, underscores, dots, colons or hyphens, beginning with a letter, number or underscore); it defaults to `dev` when omitted. All configured repository folders must already exist.
+Run **Lokalyft: Run Apps** from the Command Palette. Lokalyft uses each repository's `directory` if set, otherwise it uses `repositoryDirectory/name`. If neither is configured for a repository, an error offers commands to select a shared root or an individual repository folder. The command opens a separate integrated terminal for each repository and runs `<packageManager> run <runCommand>`. Set `runCommand` to a package script name (letters, numbers, underscores, dots, colons or hyphens, beginning with a letter, number or underscore); it defaults to `dev` when omitted. All configured repository folders must already exist. Run **Lokalyft: Stop Apps** to close the app terminals started by Lokalyft.
 
 ## Packaging
 

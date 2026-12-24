@@ -6,7 +6,9 @@ import { parseConfig, runApps, setupRepositories, withRepositoryDirectory, withR
 
 export function activate(context: vscode.ExtensionContext) {
 	const output = vscode.window.createOutputChannel('Lokalyft');
+	const appTerminals = new Set<vscode.Terminal>();
 	context.subscriptions.push(output);
+	context.subscriptions.push(vscode.window.onDidCloseTerminal(terminal => appTerminals.delete(terminal)));
 
 	const configurationUri = async () => vscode.Uri.file(await ensureConfiguration(
 		context.globalStorageUri.fsPath,
@@ -198,12 +200,26 @@ export function activate(context: vscode.ExtensionContext) {
 					name: `Lokalyft: ${path.basename(cwd)}`,
 					cwd: vscode.Uri.file(cwd)
 				});
+				appTerminals.add(terminal);
 				terminal.show();
 				terminal.sendText(`${command} ${args.join(' ')}`);
 			});
 		} catch (error) {
 			reportError(error);
 		}
+	}));
+
+	context.subscriptions.push(vscode.commands.registerCommand('lokalyft.stopApps', () => {
+		if (!appTerminals.size) {
+			void vscode.window.showInformationMessage('Lokalyft: No app terminals to stop.');
+			return;
+		}
+
+		for (const terminal of appTerminals) {
+			terminal.dispose();
+		}
+		appTerminals.clear();
+		void vscode.window.showInformationMessage('Lokalyft: App terminals stopped.');
 	}));
 }
 
