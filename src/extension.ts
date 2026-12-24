@@ -1,14 +1,52 @@
 import { spawn } from 'node:child_process';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
+import { AppUrlParser, BrowserLaunch } from './appUrls';
 import { ensureConfiguration } from './configuration';
 import { parseConfig, runApps, setupRepositories, withRepositoryDirectory, withRepositoryPath } from './repositories';
 
+interface AppTerminal {
+	name: string;
+	running: boolean;
+	url?: string;
+	execution?: vscode.TerminalShellExecution;
+	timer?: ReturnType<typeof setTimeout>;
+	integrationListener?: vscode.Disposable;
+	browserLaunch?: BrowserLaunch;
+}
+
 export function activate(context: vscode.ExtensionContext) {
 	const output = vscode.window.createOutputChannel('Lokalyft');
-	const appTerminals = new Set<vscode.Terminal>();
+	const appTerminals = new Map<vscode.Terminal, AppTerminal>();
 	context.subscriptions.push(output);
-	context.subscriptions.push(vscode.window.onDidCloseTerminal(terminal => appTerminals.delete(terminal)));
+	context.subscriptions.push(vscode.window.onDidCloseTerminal(terminal => {
+		const app = appTerminals.get(terminal);
+		if (app?.timer) {
+			clearTimeout(app.timer);
+		}
+		app?.integrationListener?.dispose();
+		app?.browserLaunch?.cancel(new Error(`${app.name} terminal closed before the browser opened.`));
+		appTerminals.delete(terminal);
+	}));
+	context.subscriptions.push(vscode.window.onDidEndTerminalShellExecution(event => {
+		const app = appTerminals.get(event.terminal);
+		if (app && app.execution === event.execution) {
+			app.running = false;
+			app.url = undefined;
+			app.browserLaunch?.cancel(new Error(`${app.name} exited before the browser opened.`));
+		}
+	}));
+	context.subscriptions.push({
+		dispose: () => {
+			for (const app of appTerminals.values()) {
+				if (app.timer) {
+					clearTimeout(app.timer);
+				}
+				app.integrationListener?.dispose();
+				app.browserLaunch?.cancel();
+			}
+		}
+	});
 
 	const configurationUri = async () => vscode.Uri.file(await ensureConfiguration(
 		context.globalStorageUri.fsPath,
@@ -177,8 +215,8 @@ export function activate(context: vscode.ExtensionContext) {
 				throw new Error(`Could not read ${configUri.toString()}: ${error instanceof Error ? error.message : String(error)}`);
 			}
 			const configContents = Buffer.from(contents).toString('utf8');
-			const { repositories, repositoryDirectory } = parseConfig(configContents);
-			const missing = repositoryDirectory ? [] : repositories.filter(repository => !repository.directory);
+			const { repositories, repositoryDirectory, hostApp } = parseConfig(configContents);
+			const missing = repositoryDirectory ? [] : repositories.filter(repository => repository.apps.length && !repository.directory);
 			if (missing.length) {
 				const rootAction = 'Choose Shared Root';
 				const individualAction = 'Choose Repository Folder';
@@ -195,15 +233,97 @@ export function activate(context: vscode.ExtensionContext) {
 				return;
 			}
 
-			await runApps(repositories, repositoryDirectory, async (command, args, cwd) => {
-				const terminal = vscode.window.createTerminal({
-					name: `Lokalyft: ${path.basename(cwd)}`,
-					cwd: vscode.Uri.file(cwd)
+			let browserLaunch: BrowserLaunch | undefined;
+			let browserTimeout: ReturnType<typeof setTimeout> | undefined;
+			const appNames = repositories.flatMap(repository => repository.apps.map(app => `${repository.name}/${app.name}`));
+			if (hostApp) {
+				browserLaunch = new BrowserLaunch(
+					appNames,
+					hostApp,
+					async url => vscode.env.openExternal(vscode.Uri.parse(url)),
+					error => {
+						if (browserTimeout) {
+							clearTimeout(browserTimeout);
+						}
+						if (error) {
+							reportError(error);
+						}
+					}
+				);
+				browserTimeout = setTimeout(() => browserLaunch?.cancel(
+					new Error('Timed out waiting for app Local: URLs; the browser was not opened.')
+				), 60000);
+			} else {
+				void vscode.window.showWarningMessage('Lokalyft: hostApp is not configured; the browser will not open automatically.');
+			}
+			try {
+				await runApps(repositories, repositoryDirectory, async (command, args, cwd, repository, configuredApp) => {
+					const appName = `${repository.name}/${configuredApp.name}`;
+					const terminal = vscode.window.createTerminal({
+						name: `Lokalyft: ${appName}`,
+						cwd: vscode.Uri.file(cwd)
+					});
+					const app: AppTerminal = { name: appName, running: true, browserLaunch };
+					appTerminals.set(terminal, app);
+					const start = (integration: vscode.TerminalShellIntegration) => {
+						if (app.timer) {
+							clearTimeout(app.timer);
+							app.timer = undefined;
+						}
+						try {
+							const execution = integration.executeCommand(command, args);
+							app.execution = execution;
+							const parser = new AppUrlParser();
+							void (async () => {
+								for await (const chunk of execution.read()) {
+									const url = parser.push(chunk);
+									if (url && !app.url && app.running && appTerminals.has(terminal)) {
+										app.url = url;
+										app.browserLaunch?.update(app.name, url);
+									}
+								}
+							})().catch(error => {
+								app.browserLaunch?.cancel();
+								reportError(error);
+							});
+						} catch (error) {
+							app.running = false;
+							app.browserLaunch?.cancel();
+							reportError(error);
+						}
+					};
+					app.integrationListener = vscode.window.onDidChangeTerminalShellIntegration(event => {
+						if (event.terminal === terminal && event.shellIntegration) {
+							app.integrationListener?.dispose();
+							app.integrationListener = undefined;
+							start(event.shellIntegration);
+						}
+					});
+					app.timer = setTimeout(() => {
+						app.integrationListener?.dispose();
+						app.integrationListener = undefined;
+						app.timer = undefined;
+						try {
+							terminal.sendText(`${command} ${args.join(' ')}`);
+							app.browserLaunch?.cancel();
+							void vscode.window.showWarningMessage(`Lokalyft: Shell integration is unavailable for ${appName}; its URL cannot be tracked.`);
+						} catch (error) {
+							app.running = false;
+							app.browserLaunch?.cancel();
+							reportError(error);
+						}
+					}, 3000);
+					if (terminal.shellIntegration) {
+						app.integrationListener.dispose();
+						app.integrationListener = undefined;
+						start(terminal.shellIntegration);
+					}
+					terminal.show();
 				});
-				appTerminals.add(terminal);
-				terminal.show();
-				terminal.sendText(`${command} ${args.join(' ')}`);
-			});
+			} catch (error) {
+				browserLaunch?.cancel();
+				throw error;
+			}
 		} catch (error) {
 			reportError(error);
 		}
@@ -215,12 +335,18 @@ export function activate(context: vscode.ExtensionContext) {
 			return;
 		}
 
-		for (const terminal of appTerminals) {
+		for (const [terminal, app] of appTerminals) {
+			if (app.timer) {
+				clearTimeout(app.timer);
+			}
+			app.integrationListener?.dispose();
+			app.browserLaunch?.cancel();
 			terminal.dispose();
 		}
 		appTerminals.clear();
 		void vscode.window.showInformationMessage('Lokalyft: App terminals stopped.');
 	}));
+
 }
 
 function runCommand(command: string, args: string[], cwd: string, output: vscode.OutputChannel): Promise<void> {

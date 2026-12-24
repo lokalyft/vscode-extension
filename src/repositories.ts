@@ -1,5 +1,12 @@
-import { lstat } from 'node:fs/promises';
+import { lstat, realpath, stat } from 'node:fs/promises';
 import * as path from 'node:path';
+
+export interface App {
+	name: string;
+	directory: string;
+	runCommand?: string;
+	runArgs?: string[];
+}
 
 export interface Repository {
 	name: string;
@@ -7,11 +14,12 @@ export interface Repository {
 	url: string;
 	packageManager: 'npm' | 'pnpm';
 	directory?: string;
-	runCommand?: string;
+	apps: App[];
 }
 
 export interface LokalyftConfig {
 	repositoryDirectory?: string;
+	hostApp?: string;
 	repositories: Repository[];
 }
 
@@ -63,13 +71,46 @@ export function parseConfig(contents: string): LokalyftConfig {
 		if (!('packageManager' in item) || (item.packageManager !== 'npm' && item.packageManager !== 'pnpm')) {
 			throw new Error(`${label} must have a packageManager of npm or pnpm.`);
 		}
-		let runCommand: string | undefined;
 		if ('runCommand' in item) {
-			if (typeof item.runCommand !== 'string' || !/^[a-zA-Z0-9_][a-zA-Z0-9_.:-]*$/.test(item.runCommand)) {
-				throw new Error(`${label} runCommand must be a script name using letters, numbers, underscores, dots, colons or hyphens.`);
-			}
-			runCommand = item.runCommand;
+			throw new Error(`${label} has a repository-level runCommand. Move it into an apps entry.`);
 		}
+		if (!('apps' in item) || !Array.isArray(item.apps)) {
+			throw new Error(`${label} must have an apps array. Update your shared configuration.`);
+		}
+		const appNames = new Set<string>();
+		const apps: App[] = item.apps.map((app: unknown, appIndex: number) => {
+			const appLabel = `${label} app ${appIndex + 1}`;
+			if (typeof app !== 'object' || app === null ||
+				!('name' in app) || typeof app.name !== 'string' ||
+				!/^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/.test(app.name)) {
+				throw new Error(`${appLabel} must have a name using letters, numbers, underscores, dots or hyphens.`);
+			}
+			if (appNames.has(app.name.toLowerCase())) {
+				throw new Error(`Duplicate app name in ${item.name}: ${app.name}.`);
+			}
+			appNames.add(app.name.toLowerCase());
+			if (!('directory' in app) || typeof app.directory !== 'string' || !app.directory.trim() ||
+				path.isAbsolute(app.directory) || path.win32.isAbsolute(app.directory) ||
+				app.directory.split(/[\\/]/).includes('..') || /[\\:\0]/.test(app.directory)) {
+				throw new Error(`${appLabel} directory must be a relative path inside the repository (use "." for the root).`);
+			}
+			let runCommand: string | undefined;
+			if ('runCommand' in app) {
+				if (typeof app.runCommand !== 'string' || !/^[a-zA-Z0-9_][a-zA-Z0-9_.:-]*$/.test(app.runCommand)) {
+					throw new Error(`${appLabel} runCommand must be a script name using letters, numbers, underscores, dots, colons or hyphens. Put script arguments in runArgs.`);
+				}
+				runCommand = app.runCommand;
+			}
+			let runArgs: string[] | undefined;
+			if ('runArgs' in app) {
+				if (!Array.isArray(app.runArgs) || !app.runArgs.every((arg: unknown) =>
+					typeof arg === 'string' && arg !== '--' && /^[a-zA-Z0-9_./:=-]+$/.test(arg))) {
+					throw new Error(`${appLabel} runArgs must be an array of nonempty arguments using letters, numbers, underscores, dots, slashes, colons, equals or hyphens; omit the -- separator.`);
+				}
+				runArgs = app.runArgs;
+			}
+			return { name: app.name, directory: app.directory, ...(runCommand ? { runCommand } : {}), ...(runArgs ? { runArgs } : {}) };
+		});
 		const directory = 'directory' in item ? parseDirectory(item.directory, `${label} directory`) : undefined;
 		return {
 			name: item.name,
@@ -77,10 +118,19 @@ export function parseConfig(contents: string): LokalyftConfig {
 			url: item.url,
 			packageManager: item.packageManager,
 			...(directory ? { directory } : {}),
-			...(runCommand ? { runCommand } : {})
+			apps
 		};
 	});
-	return { ...(repositoryDirectory ? { repositoryDirectory } : {}), repositories };
+	let hostApp: string | undefined;
+	if ('hostApp' in config) {
+		if (typeof config.hostApp !== 'string' || !repositories.some(repository =>
+			repository.apps.some(app => `${repository.name}/${app.name}` === config.hostApp)
+		)) {
+			throw new Error('hostApp must match a configured app as repository/app (case-sensitive).');
+		}
+		hostApp = config.hostApp;
+	}
+	return { ...(repositoryDirectory ? { repositoryDirectory } : {}), ...(hostApp ? { hostApp } : {}), repositories };
 }
 
 function parseDirectory(directory: unknown, label: string): string | undefined {
@@ -154,9 +204,12 @@ export async function setupRepositories(repositories: Repository[], destination:
 	}
 }
 
-export async function runApps(repositories: Repository[], destination: string | undefined, run: RunCommand): Promise<void> {
-	const directories: string[] = [];
+export async function runApps(repositories: Repository[], destination: string | undefined, run: (command: string, args: string[], cwd: string, repository: Repository, app: App) => Promise<void>): Promise<void> {
+	const commands: { repository: Repository; app: App; cwd: string }[] = [];
 	for (const repository of repositories) {
+		if (!repository.apps.length) {
+			continue;
+		}
 		const target = repository.directory ?? (destination ? path.join(destination, repository.name) : undefined);
 		if (!target) {
 			throw new Error(`No folder configured for repository: ${repository.name}. Set its directory or a shared repositoryDirectory.`);
@@ -173,10 +226,37 @@ export async function runApps(repositories: Repository[], destination: string | 
 		if (!entry.isDirectory()) {
 			throw new Error(`Repository path is not a folder: ${target}.`);
 		}
-		directories.push(target);
+		const root = await realpath(target);
+		for (const app of repository.apps) {
+			const appPath = path.resolve(root, app.directory);
+			let resolved: string;
+			try {
+				resolved = await realpath(appPath);
+			} catch (error) {
+				if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
+					throw new Error(`App folder does not exist: ${appPath}.`);
+				}
+				throw error;
+			}
+			const relative = path.relative(root, resolved);
+			if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+				throw new Error(`App folder is outside repository: ${appPath}.`);
+			}
+			if (!(await stat(resolved)).isDirectory()) {
+				throw new Error(`App path is not a folder: ${appPath}.`);
+			}
+			commands.push({ repository, app, cwd: resolved });
+		}
 	}
 
-	for (const [index, repository] of repositories.entries()) {
-		await run(repository.packageManager, ['run', repository.runCommand ?? 'dev'], directories[index]);
+	for (const { repository, app, cwd } of commands) {
+		const args = ['run', app.runCommand ?? 'dev'];
+		if (app.runArgs?.length) {
+			if (repository.packageManager === 'npm') {
+				args.push('--');
+			}
+			args.push(...app.runArgs);
+		}
+		await run(repository.packageManager, args, cwd, repository, app);
 	}
 }
