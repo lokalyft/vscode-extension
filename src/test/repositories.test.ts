@@ -3,7 +3,8 @@ import { execFileSync } from 'node:child_process';
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { parseConfig, Repository, runApps, setupRepositories, withRepositoryDirectory, withRepositoryPath } from '../repositories';
+import { discoverRepository, findRepositories, withFoundRepositories } from '../findRepositories';
+import { parseConfig, pendingRepositories, Repository, runApps, setupRepositories, withAddedRepository, withClonedRepository, withRepositoryDirectory } from '../repositories';
 
 suite('Repository setup', () => {
 	let temp: string;
@@ -52,6 +53,133 @@ suite('Repository setup', () => {
 		assert.equal(updated.customValue, 'retained');
 	});
 
+	test('adds a repository to empty or existing configuration without losing other fields', () => {
+		const repo: Repository = { name: 'app', mainBranch: 'main', url: 'https://example.com/app.git', packageManager: 'npm', apps: [] };
+		for (const empty of ['', '{}', '{"repositories":[]}']) {
+			assert.deepEqual(parseConfig(withAddedRepository(empty, repo)).repositories, [repo]);
+		}
+		const existing = JSON.stringify({ customValue: 'retained', repositories: [repo] });
+		const updated = JSON.parse(withAddedRepository(existing, { ...repo, name: 'other' }));
+		assert.equal(updated.customValue, 'retained');
+		assert.deepEqual(updated.repositories.map((item: Repository) => item.name), ['app', 'other']);
+		assert.throws(() => withAddedRepository(existing, { ...repo, name: 'APP' }), /Duplicate repository/);
+		assert.throws(() => withAddedRepository('{', repo), /Invalid/);
+		assert.throws(() => withAddedRepository('{"repositories":"bad"}', repo), /repositories array/);
+		assert.throws(() => withAddedRepository('{"repositories":[{}]}', repo), /Repository 1/);
+	});
+
+	test('finds nested Git repositories and worktrees without entering dependencies or symlinks', async () => {
+		const project = path.join(temp, 'group', 'project');
+		const local = path.join(temp, 'local');
+		const ignored = path.join(temp, 'node_modules', 'ignored');
+		for (const directory of [project, local, ignored]) {
+			await mkdir(directory, { recursive: true });
+			execFileSync('git', ['init', '-b', 'main'], { cwd: directory, stdio: 'pipe' });
+		}
+		execFileSync('git', ['remote', 'add', 'origin', 'https://example.com/project.git'], { cwd: project });
+		execFileSync('git', ['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/develop'], { cwd: project });
+		await writeFile(path.join(project, 'pnpm-lock.yaml'), '');
+		await writeFile(path.join(project, 'tracked.txt'), 'test');
+		execFileSync('git', ['add', 'tracked.txt'], { cwd: project });
+		execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', 'test'], { cwd: project, stdio: 'pipe' });
+		const worktree = path.join(temp, 'worktree');
+		execFileSync('git', ['worktree', 'add', '-b', 'feature', worktree], { cwd: project, stdio: 'pipe' });
+		await symlink(project, path.join(temp, 'linked'), 'dir');
+		const found = await findRepositories(temp);
+		assert.deepEqual(found.skipped, []);
+		assert.deepEqual(found.repositories.map(repo => repo.name).sort(), ['local', 'project', 'worktree']);
+		const repo = found.repositories.find(item => item.name === 'project');
+		assert.deepEqual(repo, {
+			name: 'project', directory: project, url: 'https://example.com/project.git', mainBranch: 'develop', packageManager: 'pnpm', apps: []
+		});
+		assert.equal(found.repositories.find(item => item.name === 'local')?.url, local);
+		assert.equal(found.repositories.find(item => item.name === 'local')?.mainBranch, 'main');
+		assert.equal(found.repositories.find(item => item.name === 'worktree')?.mainBranch, 'develop');
+	});
+
+	test('discovers root and nested apps from package scripts while ignoring non-app packages and dependencies', async () => {
+		const project = path.join(temp, 'project');
+		const api = path.join(project, 'apps', 'api');
+		const library = path.join(project, 'packages', 'library');
+		const invalid = path.join(project, 'packages', 'invalid');
+		const dependency = path.join(project, 'node_modules', 'dependency');
+		for (const directory of [api, library, invalid, dependency]) {
+			await mkdir(directory, { recursive: true });
+		}
+		execFileSync('git', ['init', '-b', 'main'], { cwd: project, stdio: 'pipe' });
+		await writeFile(path.join(project, 'package.json'), JSON.stringify({
+			scripts: { dev: 'run-dev', start: 'run-start', serve: 'run-serve' }
+		}));
+		await writeFile(path.join(api, 'package.json'), JSON.stringify({ scripts: { start: 'run-api' } }));
+		await writeFile(path.join(library, 'package.json'), JSON.stringify({ scripts: { test: 'run-tests' } }));
+		await writeFile(path.join(invalid, 'package.json'), '{ invalid');
+		await writeFile(path.join(dependency, 'package.json'), JSON.stringify({ scripts: { dev: 'do-not-run' } }));
+
+		const found = await findRepositories(project);
+		assert.deepEqual(found.skipped, [`${path.join(invalid, 'package.json')}: invalid package.json; app was not added.`]);
+		assert.deepEqual(found.repositories[0].apps, [
+			{ name: 'project', directory: '.', runCommand: 'dev' },
+			{ name: 'api', directory: 'apps/api', runCommand: 'start' }
+		]);
+	});
+
+	test('merges discovered paths without losing app settings or overwriting conflicts', () => {
+		const original: Repository = { name: 'project', url: 'https://example.com/project.git', mainBranch: 'develop', packageManager: 'pnpm',
+			apps: [{ name: 'web', directory: '.', runCommand: 'start' }] };
+		const found = [
+			{ ...original, mainBranch: 'main', packageManager: 'npm' as const, apps: [], directory: path.join(temp, 'project') },
+			{ ...original, name: 'new', apps: [], directory: path.join(temp, 'new') },
+			{ ...original, name: 'PROJECT', url: 'https://example.com/other.git', directory: path.join(temp, 'other') }
+		];
+		const result = withFoundRepositories(JSON.stringify({ customValue: true, hostApp: 'project/web', repositories: [original] }), found);
+		const config = JSON.parse(result.contents);
+		assert.equal(result.added, 1);
+		assert.equal(result.updated, 1);
+		assert.equal(result.skipped.length, 1);
+		assert.deepEqual(config.repositories[0], { ...original, directory: found[0].directory });
+		assert.equal(config.hostApp, 'project/web');
+		assert.equal(config.customValue, true);
+		assert.equal(config.repositories[1].name, 'new');
+		const conflict = withFoundRepositories(JSON.stringify({ repositories: [original] }), [
+			{ ...found[0], url: 'https://example.com/different.git' }
+		]);
+		assert.equal(conflict.skipped.length, 1);
+		assert.equal(conflict.updated, 0);
+		assert.equal(parseConfig(withFoundRepositories('{}', [found[0]]).contents).repositories[0].directory, found[0].directory);
+	});
+
+	test('adds newly discovered app folders to existing repositories without replacing configured apps', () => {
+		const original: Repository = {
+			name: 'project', url: 'https://example.com/project.git', mainBranch: 'main', packageManager: 'npm',
+			apps: [{ name: 'web', directory: '.', runCommand: 'start' }]
+		};
+		const discovered: Repository & { directory: string } = {
+			...original, directory: path.join(temp, 'project'),
+			apps: [
+				{ name: 'project', directory: '.', runCommand: 'dev' },
+				{ name: 'web', directory: 'apps/web', runCommand: 'dev' },
+				{ name: 'api', directory: 'apps/api', runCommand: 'start' }
+			]
+		};
+		const result = withFoundRepositories(JSON.stringify({ repositories: [original] }), [discovered]);
+		const updated = parseConfig(result.contents).repositories[0];
+		assert.deepEqual(updated.apps, [
+			{ name: 'web', directory: '.', runCommand: 'start' },
+			{ name: 'web-2', directory: 'apps/web', runCommand: 'dev' },
+			{ name: 'api', directory: 'apps/api', runCommand: 'start' }
+		]);
+		assert.equal(updated.directory, discovered.directory);
+	});
+
+	test('skips repositories with password-bearing remotes', async () => {
+		execFileSync('git', ['init', '-b', 'main'], { cwd: temp, stdio: 'pipe' });
+		execFileSync('git', ['remote', 'add', 'origin', 'https://user:secret@example.com/project.git'], { cwd: temp });
+		const result = await findRepositories(temp);
+		assert.deepEqual(result.repositories, []);
+		assert.equal(result.skipped.length, 1);
+		assert.ok(!result.skipped[0].includes('secret'));
+	});
+
 	test('accepts a configured host app and rejects missing or invalid references', () => {
 		const repositories = [
 			{ name: 'frontend', mainBranch: 'main', url: 'source', packageManager: 'npm', apps: [{ name: 'web', directory: '.' }] },
@@ -62,16 +190,6 @@ suite('Repository setup', () => {
 		for (const hostApp of ['', 'backend', 'backend/missing', 'BACKEND/api', 'backend/API', 'backend/api/extra', null, 2]) {
 			assert.throws(() => parseConfig(JSON.stringify({ repositories, hostApp })), /hostApp must match/);
 		}
-	});
-
-	test('saves an individual repository folder without dropping other configuration values', () => {
-		const config = JSON.stringify({
-			customValue: 'retained',
-			repositories: [{ name: 'app', mainBranch: 'main', url: 'https://example.com/app.git', packageManager: 'npm', apps: [] }]
-		});
-		const updated = withRepositoryPath(config, 'app', temp);
-		assert.equal(parseConfig(updated).repositories[0].directory, temp);
-		assert.equal(JSON.parse(updated).customValue, 'retained');
 	});
 
 	test('validates configured run script names', () => {
@@ -159,6 +277,71 @@ suite('Repository setup', () => {
 		assert.deepEqual(installs, ['first:pnpm', 'second:npm']);
 		await readFile(path.join(destination, 'first', 'pnpm-lock.yaml'));
 		await readFile(path.join(destination, 'second', 'package-lock.json'));
+	});
+
+	test('clones URL-only entries on the default branch and saves discovered details before installing', async () => {
+		const source = path.join(temp, 'source');
+		const destination = path.join(temp, 'destination');
+		await mkdir(source);
+		await mkdir(destination);
+		const git = (args: string[], cwd: string) => execFileSync('git', args, { cwd, stdio: 'pipe' });
+		git(['init', '-b', 'develop'], source);
+		await writeFile(path.join(source, 'package.json'), JSON.stringify({ scripts: { start: 'node app.js' } }));
+		await writeFile(path.join(source, 'pnpm-lock.yaml'), '');
+		git(['add', '.'], source);
+		git(['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', 'test'], source);
+		const pending: Repository = {
+			name: 'project', url: source, apps: [], pendingDiscovery: true
+		};
+		let contents = withAddedRepository('{"custom":true}', pending);
+		assert.deepEqual(JSON.parse(contents).repositories[0], pending);
+		assert.deepEqual(parseConfig(contents).repositories[0], pending);
+		const commands: string[] = [];
+		const configured: Repository = { name: 'existing', url: source, mainBranch: 'develop', packageManager: 'npm', apps: [] };
+		await mkdir(path.join(destination, configured.name));
+		await setupRepositories(pendingRepositories([configured, pending]), destination, async (command, args, cwd) => {
+			commands.push(`${command} ${args[0]}`);
+			if (command === 'git') {
+				git(args, cwd);
+			} else {
+				assert.equal(parseConfig(contents).repositories[0].mainBranch, 'develop');
+				assert.equal(command, 'pnpm');
+			}
+		}, async (original, target) => {
+			const found = await discoverRepository(target);
+			assert.deepEqual(found.skipped, []);
+			assert.ok(found.repository);
+			contents = withClonedRepository(contents, original, found.repository);
+			return found.repository;
+		});
+		assert.deepEqual(commands, ['git clone', 'pnpm install']);
+		assert.deepEqual(pendingRepositories([configured]), []);
+		assert.deepEqual(parseConfig(contents).repositories[0], {
+			name: 'project', url: source, mainBranch: 'develop', packageManager: 'pnpm',
+			directory: path.join(destination, 'project'), apps: [{ name: 'project', directory: '.', runCommand: 'start' }]
+		});
+		assert.equal(JSON.parse(contents).custom, true);
+		assert.throws(() => withClonedRepository(contents, pending, {
+			...pending, mainBranch: 'develop', packageManager: 'pnpm', pendingDiscovery: undefined
+		}), /changed during cloning/);
+	});
+
+	test('resolves pending repository details when finding an existing local clone', () => {
+		const pending: Repository = {
+			name: 'project', url: 'https://example.com/project.git', apps: [], pendingDiscovery: true
+		};
+		const found = {
+			name: 'project', url: pending.url, mainBranch: 'develop', packageManager: 'pnpm' as const,
+			directory: path.join(temp, 'project'), apps: [{ name: 'web', directory: '.', runCommand: 'dev' }]
+		};
+		const contents = withAddedRepository('{}', pending);
+		const result = withFoundRepositories(contents, [found]);
+		assert.deepEqual(parseConfig(result.contents).repositories[0], found);
+		const legacy = { ...pending, mainBranch: 'main', packageManager: 'npm' as const };
+		assert.deepEqual(parseConfig(withFoundRepositories(withAddedRepository('{}', legacy), [found]).contents).repositories[0], found);
+		assert.throws(() => withClonedRepository(
+			withAddedRepository('{}', { ...pending, mainBranch: 'custom' }), pending, found
+		), /changed during cloning/);
 	});
 
 	test('does not start any commands if a destination already exists', async () => {
