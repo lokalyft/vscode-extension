@@ -53,6 +53,14 @@
     },
     "commands": [
       {
+        "command": "lokalyft.addRepository",
+        "title": "Lokalyft: Add Repository"
+      },
+      {
+        "command": "lokalyft.findRepositories",
+        "title": "Lokalyft: Find Local Repositories"
+      },
+      {
         "command": "lokalyft.openConfiguration",
         "title": "Lokalyft: Open Configuration"
       },
@@ -69,14 +77,6 @@
         "command": "lokalyft.stopApps",
         "title": "Lokalyft: Stop Apps",
         "icon": "$(stop-circle)"
-      },
-      {
-        "command": "lokalyft.updateRepositoryDirectory",
-        "title": "Lokalyft: Update Repository Root Folder"
-      },
-      {
-        "command": "lokalyft.updateRepositoryPath",
-        "title": "Lokalyft: Update Individual Repository Folder"
       }
     ]
   },

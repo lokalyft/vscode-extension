@@ -8,13 +8,27 @@ export interface App {
 	runArgs?: string[];
 }
 
-export interface Repository {
+interface RepositoryBase {
 	name: string;
-	mainBranch: string;
 	url: string;
-	packageManager: 'npm' | 'pnpm';
 	directory?: string;
 	apps: App[];
+}
+
+export type ConfiguredRepository = RepositoryBase & {
+	mainBranch: string;
+	packageManager: 'npm' | 'pnpm';
+	pendingDiscovery?: never;
+};
+
+export type Repository = ConfiguredRepository | (RepositoryBase & {
+	pendingDiscovery: true;
+	mainBranch?: string;
+	packageManager?: 'npm' | 'pnpm';
+});
+
+export function pendingRepositories(repositories: Repository[]): Repository[] {
+	return repositories.filter(repository => repository.pendingDiscovery === true);
 }
 
 export interface LokalyftConfig {
@@ -61,14 +75,20 @@ export function parseConfig(contents: string): LokalyftConfig {
 			throw new Error(`Duplicate repository name: ${item.name}.`);
 		}
 		names.add(name);
-		if (!('mainBranch' in item) || typeof item.mainBranch !== 'string' ||
-			!item.mainBranch.trim() || item.mainBranch.startsWith('-')) {
+		const pending = 'pendingDiscovery' in item && item.pendingDiscovery === true;
+		if ('pendingDiscovery' in item && !pending) {
+			throw new Error(`${label} pendingDiscovery must be true when present.`);
+		}
+		const mainBranch = 'mainBranch' in item ? item.mainBranch : undefined;
+		if ((!pending || mainBranch !== undefined) && (typeof mainBranch !== 'string' ||
+			!mainBranch.trim() || mainBranch.startsWith('-'))) {
 			throw new Error(`${label} must have a mainBranch that does not start with a hyphen.`);
 		}
 		if (!('url' in item) || typeof item.url !== 'string' || !item.url.trim() || item.url.startsWith('-')) {
 			throw new Error(`${label} must have a repository url that does not start with a hyphen.`);
 		}
-		if (!('packageManager' in item) || (item.packageManager !== 'npm' && item.packageManager !== 'pnpm')) {
+		const packageManager = 'packageManager' in item ? item.packageManager : undefined;
+		if ((!pending || packageManager !== undefined) && packageManager !== 'npm' && packageManager !== 'pnpm') {
 			throw new Error(`${label} must have a packageManager of npm or pnpm.`);
 		}
 		if ('runCommand' in item) {
@@ -112,14 +132,23 @@ export function parseConfig(contents: string): LokalyftConfig {
 			return { name: app.name, directory: app.directory, ...(runCommand ? { runCommand } : {}), ...(runArgs ? { runArgs } : {}) };
 		});
 		const directory = 'directory' in item ? parseDirectory(item.directory, `${label} directory`) : undefined;
-		return {
+		const common = {
 			name: item.name,
-			mainBranch: item.mainBranch,
 			url: item.url,
-			packageManager: item.packageManager,
 			...(directory ? { directory } : {}),
 			apps
 		};
+		if (pending) {
+			return {
+				...common, pendingDiscovery: true,
+				...(typeof mainBranch === 'string' ? { mainBranch } : {}),
+				...(packageManager === 'npm' || packageManager === 'pnpm' ? { packageManager } : {})
+			};
+		}
+		if (typeof mainBranch !== 'string' || (packageManager !== 'npm' && packageManager !== 'pnpm')) {
+			throw new Error(`${label} requires a branch and package manager.`);
+		}
+		return { ...common, mainBranch, packageManager };
 	});
 	let hostApp: string | undefined;
 	if ('hostApp' in config) {
@@ -146,6 +175,25 @@ function parseDirectory(directory: unknown, label: string): string | undefined {
 	return directory;
 }
 
+export function withAddedRepository(contents: string, repository: Repository): string {
+	let config: unknown;
+	try {
+		config = contents.trim() ? JSON.parse(contents) : {};
+	} catch (error) {
+		throw new Error(`Invalid .lokalyft.config.json: ${error instanceof Error ? error.message : String(error)}`);
+	}
+	if (typeof config !== 'object' || config === null || Array.isArray(config)) {
+		throw new Error('.lokalyft.config.json must contain a configuration object.');
+	}
+	const repositories = 'repositories' in config ? config.repositories : [];
+	if (!Array.isArray(repositories)) {
+		throw new Error('.lokalyft.config.json must contain a repositories array.');
+	}
+	const updated = JSON.stringify({ ...config, repositories: [...repositories, repository] }, null, 2);
+	parseConfig(updated);
+	return `${updated}\n`;
+}
+
 export function withRepositoryDirectory(contents: string, repositoryDirectory: string): string {
 	if (!path.isAbsolute(repositoryDirectory)) {
 		throw new Error('Repository directory must be an absolute folder path.');
@@ -158,7 +206,7 @@ export function withRepositoryDirectory(contents: string, repositoryDirectory: s
 	return `${JSON.stringify({ ...config, repositoryDirectory }, null, 2)}\n`;
 }
 
-export function withRepositoryPath(contents: string, repositoryName: string, directory: string): string {
+export function withRepositoryDiscovery(contents: string, repositoryName: string, directory: string, apps: App[]): string {
 	if (!path.isAbsolute(directory)) {
 		throw new Error('Repository directory must be an absolute folder path.');
 	}
@@ -172,17 +220,51 @@ export function withRepositoryPath(contents: string, repositoryName: string, dir
 	const repositories = config.repositories.map((item: unknown) => {
 		if (typeof item === 'object' && item !== null && 'name' in item && item.name === repositoryName) {
 			found = true;
-			return { ...item, directory };
+			return { ...item, directory, apps };
 		}
 		return item;
 	});
 	if (!found) {
 		throw new Error(`Repository not found in configuration: ${repositoryName}.`);
 	}
-	return `${JSON.stringify({ ...config, repositories }, null, 2)}\n`;
+	const updated = JSON.stringify({ ...config, repositories }, null, 2);
+	parseConfig(updated);
+	return `${updated}\n`;
 }
 
-export async function setupRepositories(repositories: Repository[], destination: string, run: RunCommand): Promise<void> {
+export function withClonedRepository(contents: string, original: Repository, discovered: ConfiguredRepository): string {
+	const current = parseConfig(contents).repositories.find(repository => repository.name === original.name);
+	if (!current) {
+		throw new Error(`Repository ${original.name} was removed during cloning.`);
+	}
+	const expected = parseConfig(JSON.stringify({ repositories: [original] })).repositories[0];
+	if (!current.pendingDiscovery || JSON.stringify(current) !== JSON.stringify(expected)) {
+		throw new Error(`Repository ${original.name} changed during cloning. Save its discovered details manually.`);
+	}
+	const config: unknown = JSON.parse(contents);
+	if (typeof config !== 'object' || config === null || !('repositories' in config) || !Array.isArray(config.repositories)) {
+		throw new Error('.lokalyft.config.json must contain a repositories array.');
+	}
+	const repositories = config.repositories.map((item: unknown) => {
+		if (typeof item === 'object' && item !== null && 'name' in item && item.name === original.name &&
+			'pendingDiscovery' in item) {
+			const { pendingDiscovery: _pendingDiscovery, ...other } = item;
+			return { ...other, mainBranch: discovered.mainBranch, packageManager: discovered.packageManager, directory: discovered.directory, apps: discovered.apps };
+		}
+		return item;
+	});
+	const updated = JSON.stringify({ ...config, repositories }, null, 2);
+	parseConfig(updated);
+	return `${updated}\n`;
+}
+
+export async function setupRepositories(
+	repositories: Repository[], destination: string, run: RunCommand,
+	discover?: (repository: Repository, target: string) => Promise<ConfiguredRepository>
+): Promise<void> {
+	if (!discover && repositories.some(repository => repository.pendingDiscovery)) {
+		throw new Error('Cannot discover details for repositories awaiting cloning.');
+	}
 	for (const repository of repositories) {
 		const target = path.join(destination, repository.name);
 		try {
@@ -199,16 +281,26 @@ export async function setupRepositories(repositories: Repository[], destination:
 	for (const repository of repositories) {
 		const target = path.join(destination, repository.name);
 		await run('git', ['clone', '--progress', '--', repository.url, target], destination);
-		await run('git', ['switch', '--', repository.mainBranch], target);
-		await run(repository.packageManager, ['install'], target);
+		let prepared: ConfiguredRepository;
+		if (repository.pendingDiscovery) {
+			if (!discover) { throw new Error(`Cannot discover details for ${repository.name}.`); }
+			prepared = await discover(repository, target);
+		} else {
+			await run('git', ['switch', '--', repository.mainBranch], target);
+			prepared = repository;
+		}
+		await run(prepared.packageManager, ['install'], target);
 	}
 }
 
-export async function runApps(repositories: Repository[], destination: string | undefined, run: (command: string, args: string[], cwd: string, repository: Repository, app: App) => Promise<void>): Promise<void> {
-	const commands: { repository: Repository; app: App; cwd: string }[] = [];
+export async function runApps(repositories: Repository[], destination: string | undefined, run: (command: string, args: string[], cwd: string, repository: ConfiguredRepository, app: App) => Promise<void>): Promise<void> {
+	const commands: { repository: ConfiguredRepository; app: App; cwd: string }[] = [];
 	for (const repository of repositories) {
 		if (!repository.apps.length) {
 			continue;
+		}
+		if (repository.pendingDiscovery) {
+			throw new Error(`Repository ${repository.name} must be discovered before running its apps.`);
 		}
 		const target = repository.directory ?? (destination ? path.join(destination, repository.name) : undefined);
 		if (!target) {

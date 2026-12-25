@@ -6,7 +6,15 @@ lokalyft is a Visual Studio Code extension that provides enhanced local developm
 
 Open **Lokalyft** in the Activity Bar to access its actions in separate, collapsible **Setup Repositories**, **Run Apps**, and **Config** cards.
 
+When the shared configuration is empty, the sidebar shows a setup welcome screen. Add a repository, open the configuration, or skip to the Actions panel. The Actions panel appears automatically once a valid configuration is saved. Invalid configurations show an error and a link to open the configuration.
+
 ## Clone and set up repositories
+
+Run **Lokalyft: Add Repository** from the Command Palette or sidebar and enter a remote Git URL. The folder name is derived from the URL; canceling leaves the configuration unchanged. This command only updates configuration. New entries have `pendingDiscovery: true` and no branch or package manager until cloning. Use **Clone and Set Up Repositories** to clone the remote's default branch, discover the package manager and apps, and install dependencies. App script arguments and the host app can be configured by editing the configuration.
+
+For repositories already cloned locally, choose **Find Local Repositories** and select a root folder. Lokalyft searches the root and its subfolders for Git repositories and worktrees, excluding dependency folders and symbolic links. Select which discovered repositories to add from the multi-select list. New entries use the origin URL (or the local path if there is no origin), the origin's default branch or the checked-out branch, and pnpm when a `pnpm-lock.yaml` exists; otherwise they use npm. Lokalyft also finds app folders containing a `package.json` with a nonempty `dev`, `start`, or `serve` script (preferring them in that order) and adds those apps automatically. Invalid app manifests are reported in the Lokalyft output. Existing entries with the same name and URL, or the same name and current path, keep their settings; newly found app folders are added without replacing existing app settings. Conflicting names, password-bearing URLs, and repositories without a discoverable branch are skipped and reported in the Lokalyft output. Discovery does not clone, install, or change the shared repository root.
+
+The find and clone folder pickers start at the last folder selected in either picker. Before the first selection, they start at the current local workspace folder, or the home folder if none is open.
 
 Run **Lokalyft: Open Configuration** from the Command Palette to open the shared configuration. On first use, Lokalyft copies the bundled example to its user storage. Edit and save it to configure your repositories:
 
@@ -40,7 +48,7 @@ Run **Lokalyft: Open Configuration** from the Command Palette to open the shared
 }
 ```
 
-`repositoryDirectory` is empty until a repository root is selected. Run **Lokalyft: Clone and Set Up Repositories** from the Command Palette and select the parent folder where repositories should be cloned. The selected path is saved to `repositoryDirectory` in the shared configuration. The command works without an open workspace. It clones each repository into a folder named `name`, switches to `mainBranch`, and runs the configured package manager's `install` command.
+`repositoryDirectory` is empty until a repository root is selected. Run **Lokalyft: Clone and Set Up Repositories** from the Command Palette and select the parent folder where pending repositories should be cloned. The Clone action is highlighted while repositories are pending. The command clones only entries marked `pendingDiscovery: true`, using the default branch, and saves discovered details before installing. Existing configured repositories are not cloned. The selected path is saved as `repositoryDirectory` if no shared root is already configured; each cloned repository also receives its own folder path. The command works without an open workspace.
 
 The configuration is shared across workspaces on the extension host and is not overwritten by extension updates. Existing shared configurations must be updated manually: move each repository's `runCommand` into an entry in its `apps` array. Existing workspace `.lokalyft.config.json` files are not used; copy their contents into the shared configuration if needed. If a workspace is open, it must be trusted before running setup.
 
@@ -48,13 +56,11 @@ Git and the chosen package managers must be installed and available on the exten
 
 Existing destination folders are not overwritten. If a command fails, setup stops and the Lokalyft output channel shows details. Previously cloned folders, including a partially cloned or installed repository, remain in place; remove or relocate them before retrying.
 
-To change where all configured repositories are located, run **Lokalyft: Update Repository Root Folder** and select their new shared parent folder. This updates `repositoryDirectory` in the configuration; it does not move repositories.
-
-To set or change one repository's folder independently, run **Lokalyft: Update Individual Repository Folder**, choose the repository, then choose its folder. This saves an absolute `directory` path on that repository. An individual `directory` overrides `repositoryDirectory` for that repository; leave it empty to use the shared root.
+To change repository locations, edit `repositoryDirectory` or an individual repository's `directory` in the shared configuration. An individual `directory` overrides `repositoryDirectory` for that repository.
 
 ## Run configured apps
 
-Run **Lokalyft: Run Apps** from the Command Palette. Lokalyft uses each repository's `directory` if set, otherwise it uses `repositoryDirectory/name`. If neither is configured for a repository with apps, an error offers commands to select a shared root or an individual repository folder. Each repository must define an `apps` array; it may be empty for repositories without apps. Each app has a name unique within its repository and a `directory` relative to the repository root (`.` for the root). Its folder must exist within the repository, including after resolving symlinks. Lokalyft opens a separate terminal per app and runs `<packageManager> run <runCommand>` in that folder, using the repository's package manager. `runCommand` is a package script name (letters, numbers, underscores, dots, colons or hyphens, beginning with a letter, number or underscore); it defaults to `dev` when omitted. Run **Lokalyft: Stop Apps** to close the app terminals started by Lokalyft.
+Run **Lokalyft: Run Apps** from the Command Palette. Lokalyft uses each repository's `directory` if set, otherwise it uses `repositoryDirectory/name`. Set one of these paths in the shared configuration for every repository with apps. Each repository must define an `apps` array; it may be empty for repositories without apps. Each app has a name unique within its repository and a `directory` relative to the repository root (`.` for the root). Its folder must exist within the repository, including after resolving symlinks. Lokalyft opens a separate terminal per app and runs `<packageManager> run <runCommand>` in that folder, using the repository's package manager. `runCommand` is a package script name (letters, numbers, underscores, dots, colons or hyphens, beginning with a letter, number or underscore); it defaults to `dev` when omitted. Run **Lokalyft: Stop Apps** to close the app terminals started by Lokalyft.
 
 To pass arguments to an app's script, use a separate array, for example `"runCommand": "dev", "runArgs": ["--port", "5001"]`. Arguments must be nonempty and contain only letters, numbers, underscores, dots, forward slashes, colons, equals signs or hyphens. Lokalyft inserts npm's `--` separator automatically; do not include it in `runArgs`.
 

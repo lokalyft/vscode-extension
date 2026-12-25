@@ -1,10 +1,12 @@
 import { spawn } from 'node:child_process';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
+import { promptFoundRepositories, promptRepository, selectRepositoryFolder } from './addRepository';
 import { AppUrlParser, BrowserLaunch } from './appUrls';
 import { ensureConfiguration } from './configuration';
-import { parseConfig, runApps, setupRepositories, withRepositoryDirectory, withRepositoryPath } from './repositories';
-import { LokalyftSidebarProvider } from './sidebar';
+import { discoverRepository, findRepositories, withFoundRepositories } from './findRepositories';
+import { parseConfig, pendingRepositories, runApps, setupRepositories, withAddedRepository, withClonedRepository, withRepositoryDirectory } from './repositories';
+import { configurationState, LokalyftSidebarProvider } from './sidebar';
 
 interface AppTerminal {
 	name: string;
@@ -20,9 +22,6 @@ export function activate(context: vscode.ExtensionContext) {
 	const output = vscode.window.createOutputChannel('Lokalyft');
 	const appTerminals = new Map<vscode.Terminal, AppTerminal>();
 	context.subscriptions.push(output);
-	context.subscriptions.push(
-		vscode.window.registerWebviewViewProvider('lokalyft.actions', new LokalyftSidebarProvider(context.extensionUri))
-	);
 	context.subscriptions.push(vscode.window.onDidCloseTerminal(terminal => {
 		const app = appTerminals.get(terminal);
 		if (app?.timer) {
@@ -63,6 +62,24 @@ export function activate(context: vscode.ExtensionContext) {
 		void vscode.window.showErrorMessage(`Lokalyft: ${message} See the Lokalyft output for details.`);
 	};
 
+	const sidebar = new LokalyftSidebarProvider(context.extensionUri, configurationUri);
+	const configWatcher = vscode.workspace.createFileSystemWatcher(
+		new vscode.RelativePattern(context.globalStorageUri, '.lokalyft.config.json')
+	);
+	context.subscriptions.push(
+		vscode.window.registerWebviewViewProvider('lokalyft.actions', sidebar),
+		vscode.commands.registerCommand('lokalyft.showActions', () => sidebar.showActions()),
+		vscode.workspace.onDidSaveTextDocument(document => {
+			if (document.uri.toString() === vscode.Uri.joinPath(context.globalStorageUri, '.lokalyft.config.json').toString()) {
+				void sidebar.refresh(true);
+			}
+		}),
+		configWatcher,
+		configWatcher.onDidCreate(() => void sidebar.refresh(true)),
+		configWatcher.onDidChange(() => void sidebar.refresh(true)),
+		configWatcher.onDidDelete(() => void sidebar.refresh(true))
+	);
+
 	context.subscriptions.push(vscode.commands.registerCommand('lokalyft.openConfiguration', async () => {
 		try {
 			const document = await vscode.workspace.openTextDocument(await configurationUri());
@@ -72,88 +89,110 @@ export function activate(context: vscode.ExtensionContext) {
 		}
 	}));
 
-	context.subscriptions.push(vscode.commands.registerCommand('lokalyft.updateRepositoryDirectory', async () => {
+	let addingRepository = false;
+	context.subscriptions.push(vscode.commands.registerCommand('lokalyft.addRepository', async () => {
+		if (addingRepository) {
+			void vscode.window.showWarningMessage('Lokalyft: Finish the current repository operation first.');
+			return;
+		}
+		addingRepository = true;
 		try {
 			const configUri = await configurationUri();
-			if (vscode.workspace.textDocuments.some(document => document.uri.toString() === configUri.toString() && document.isDirty)) {
-				throw new Error('Save the Lokalyft configuration before updating the repository folder.');
+			const readConfiguration = async () => {
+				if (vscode.workspace.textDocuments.some(document => document.uri.toString() === configUri.toString() && document.isDirty)) {
+					throw new Error('Save the Lokalyft configuration before adding a repository.');
+				}
+				return Buffer.from(await vscode.workspace.fs.readFile(configUri)).toString('utf8');
+			};
+			const contents = await readConfiguration();
+			const state = configurationState(contents);
+			if (state.kind === 'invalid') {
+				throw new Error(state.message);
 			}
-			let contents: Uint8Array;
-			try {
-				contents = await vscode.workspace.fs.readFile(configUri);
-			} catch (error) {
-				throw new Error(`Could not read ${configUri.toString()}: ${error instanceof Error ? error.message : String(error)}`);
-			}
-			const configContents = Buffer.from(contents).toString('utf8');
-			parseConfig(configContents);
-			const destination = await vscode.window.showOpenDialog({
-				canSelectFiles: false,
-				canSelectFolders: true,
-				canSelectMany: false,
-				openLabel: 'Select repository root folder'
-			});
-			if (!destination?.length) {
+			const repository = await promptRepository(contents);
+			if (!repository) {
 				return;
 			}
-			if (destination[0].scheme !== 'file') {
-				throw new Error('Please select a local folder as the repository root.');
-			}
-
-			await vscode.workspace.fs.writeFile(
-				configUri,
-				Buffer.from(withRepositoryDirectory(configContents, destination[0].fsPath), 'utf8')
-			);
-			void vscode.window.showInformationMessage(`Lokalyft: Repository root updated to ${destination[0].fsPath}.`);
+			const latestContents = await readConfiguration();
+			await vscode.workspace.fs.writeFile(configUri, Buffer.from(withAddedRepository(latestContents, repository), 'utf8'));
+			await sidebar.refresh(true);
+			void vscode.window.showInformationMessage(`Lokalyft: Added ${repository.name}. Clone repositories to set it up locally.`);
 		} catch (error) {
 			reportError(error);
+		} finally {
+			addingRepository = false;
 		}
 	}));
 
-	context.subscriptions.push(vscode.commands.registerCommand('lokalyft.updateRepositoryPath', async () => {
+	context.subscriptions.push(vscode.commands.registerCommand('lokalyft.findRepositories', async () => {
+		if (addingRepository) {
+			void vscode.window.showWarningMessage('Lokalyft: Finish the current repository operation first.');
+			return;
+		}
+		addingRepository = true;
 		try {
 			const configUri = await configurationUri();
-			if (vscode.workspace.textDocuments.some(document => document.uri.toString() === configUri.toString() && document.isDirty)) {
-				throw new Error('Save the Lokalyft configuration before updating a repository folder.');
-			}
-			let contents: Uint8Array;
-			try {
-				contents = await vscode.workspace.fs.readFile(configUri);
-			} catch (error) {
-				throw new Error(`Could not read ${configUri.toString()}: ${error instanceof Error ? error.message : String(error)}`);
-			}
-			const configContents = Buffer.from(contents).toString('utf8');
-			const { repositories } = parseConfig(configContents);
-			const repositoryName = await vscode.window.showQuickPick(
-				repositories.map(repository => repository.name),
-				{ placeHolder: 'Select a repository to update' }
-			);
-			if (!repositoryName) {
+			const readConfiguration = async () => {
+				if (vscode.workspace.textDocuments.some(document => document.uri.toString() === configUri.toString() && document.isDirty)) {
+					throw new Error('Save the Lokalyft configuration before finding repositories.');
+				}
+				const contents = Buffer.from(await vscode.workspace.fs.readFile(configUri)).toString('utf8');
+				const state = configurationState(contents);
+				if (state.kind === 'invalid') {
+					throw new Error(state.message);
+				}
+				return contents;
+			};
+			await readConfiguration();
+			const destination = await selectRepositoryFolder(context.globalState, 'Select repository root folder');
+			if (!destination) {
 				return;
 			}
-			const destination = await vscode.window.showOpenDialog({
-				canSelectFiles: false,
-				canSelectFolders: true,
-				canSelectMany: false,
-				openLabel: `Select ${repositoryName} folder`
-			});
-			if (!destination?.length) {
-				return;
+			const found = await vscode.window.withProgress({
+				location: vscode.ProgressLocation.Notification,
+				title: 'Lokalyft: Finding local repositories'
+			}, () => findRepositories(destination.fsPath));
+			let selectedRepositories = found.repositories;
+			if (found.repositories.length) {
+				const selected = await promptFoundRepositories(found.repositories);
+				if (selected === undefined) {
+					return;
+				}
+				if (!selected.length) {
+					void vscode.window.showInformationMessage('Lokalyft: No repositories selected.');
+					return;
+				}
+				selectedRepositories = selected;
 			}
-			if (destination[0].scheme !== 'file') {
-				throw new Error('Please select a local folder for the repository.');
+			const result = withFoundRepositories(await readConfiguration(), selectedRepositories);
+			const skipped = [...found.skipped, ...result.skipped];
+			if (result.added || result.updated) {
+				await vscode.workspace.fs.writeFile(configUri, Buffer.from(result.contents, 'utf8'));
+				await sidebar.refresh(true);
 			}
-
-			await vscode.workspace.fs.writeFile(
-				configUri,
-				Buffer.from(withRepositoryPath(configContents, repositoryName, destination[0].fsPath), 'utf8')
-			);
-			void vscode.window.showInformationMessage(`Lokalyft: Folder for ${repositoryName} updated to ${destination[0].fsPath}.`);
+			if (skipped.length) {
+				output.appendLine('\nItems skipped during discovery:');
+				for (const reason of skipped) {
+					output.appendLine(reason);
+				}
+				output.show(true);
+				void vscode.window.showWarningMessage(`Lokalyft: Added ${result.added}, updated ${result.updated}, and skipped ${skipped.length} items. See the Lokalyft output for details.`);
+			} else {
+				void vscode.window.showInformationMessage(`Lokalyft: Added ${result.added} and updated ${result.updated} repositories.`);
+			}
 		} catch (error) {
 			reportError(error);
+		} finally {
+			addingRepository = false;
 		}
 	}));
 
 	context.subscriptions.push(vscode.commands.registerCommand('lokalyft.setupRepositories', async () => {
+		if (addingRepository) {
+			void vscode.window.showWarningMessage('Lokalyft: Finish the current repository operation first.');
+			return;
+		}
+		addingRepository = true;
 		try {
 			if (vscode.workspace.workspaceFolders?.length && !vscode.workspace.isTrusted) {
 				throw new Error('Trust this workspace before running repository setup.');
@@ -170,35 +209,69 @@ export function activate(context: vscode.ExtensionContext) {
 				throw new Error(`Could not read ${configUri.toString()}: ${error instanceof Error ? error.message : String(error)}`);
 			}
 			const configContents = Buffer.from(contents).toString('utf8');
-			const { repositories } = parseConfig(configContents);
-			const destination = await vscode.window.showOpenDialog({
-				canSelectFiles: false,
-				canSelectFolders: true,
-				canSelectMany: false,
-				openLabel: 'Select repository destination'
-			});
-			if (!destination?.length) {
+			if (configurationState(configContents).kind === 'empty') {
+				void vscode.window.showInformationMessage('Lokalyft: No repositories are pending cloning.');
 				return;
 			}
-			if (destination[0].scheme !== 'file') {
-				throw new Error('Please select a local folder as the repository destination.');
+			if (!pendingRepositories(parseConfig(configContents).repositories).length) {
+				void vscode.window.showInformationMessage('Lokalyft: No repositories are pending cloning.');
+				return;
+			}
+			const destination = await selectRepositoryFolder(context.globalState, 'Select repository destination');
+			if (!destination) {
+				return;
 			}
 
-			await vscode.workspace.fs.writeFile(configUri, Buffer.from(withRepositoryDirectory(configContents, destination[0].fsPath), 'utf8'));
+			if (vscode.workspace.textDocuments.some(document => document.uri.toString() === configUri.toString() && document.isDirty)) {
+				throw new Error('Save the Lokalyft configuration before running repository setup.');
+			}
+			const latestContents = Buffer.from(await vscode.workspace.fs.readFile(configUri)).toString('utf8');
+			const config = parseConfig(latestContents);
+			const repositories = pendingRepositories(config.repositories);
+			if (!repositories.length) {
+				void vscode.window.showInformationMessage('Lokalyft: No repositories are pending cloning.');
+				return;
+			}
+			if (!config.repositoryDirectory) {
+				await vscode.workspace.fs.writeFile(configUri, Buffer.from(withRepositoryDirectory(latestContents, destination.fsPath), 'utf8'));
+			}
 			output.clear();
+			const skipped: string[] = [];
 			await vscode.window.withProgress({
 				location: vscode.ProgressLocation.Notification,
 				title: 'Lokalyft: Setting up repositories'
 			}, async progress => {
-				await setupRepositories(repositories, destination[0].fsPath, async (command, args, cwd) => {
+				await setupRepositories(repositories, destination.fsPath, async (command, args, cwd) => {
 					progress.report({ message: `${command} ${args.join(' ')}` });
 					output.appendLine(`\n> ${command} ${args.join(' ')} (in ${cwd})`);
 					await runCommand(command, args, cwd, output);
+				}, async (repository, target) => {
+					progress.report({ message: `Discovering details for ${repository.name}` });
+					const found = await discoverRepository(target);
+					skipped.push(...found.skipped);
+					for (const reason of found.skipped) { output.appendLine(`Skipped during discovery: ${reason}`); }
+					if (!found.repository) {
+						throw new Error(`Could not discover details for ${repository.name}: ${found.skipped.join(' ')}`);
+					}
+					if (vscode.workspace.textDocuments.some(document => document.uri.toString() === configUri.toString() && document.isDirty)) {
+						throw new Error('Save the Lokalyft configuration before saving discovered repository details.');
+					}
+					const latest = Buffer.from(await vscode.workspace.fs.readFile(configUri)).toString('utf8');
+					await vscode.workspace.fs.writeFile(configUri, Buffer.from(withClonedRepository(latest, repository, found.repository), 'utf8'));
+					await sidebar.refresh(true);
+					return found.repository;
 				});
 			});
-			void vscode.window.showInformationMessage('Lokalyft: Repository setup completed.');
+			if (skipped.length) {
+				output.show(true);
+				void vscode.window.showWarningMessage(`Lokalyft: Repository setup completed with ${skipped.length} skipped items. See the Lokalyft output for details.`);
+			} else {
+				void vscode.window.showInformationMessage('Lokalyft: Repository setup completed.');
+			}
 		} catch (error) {
 			reportError(error);
+		} finally {
+			addingRepository = false;
 		}
 	}));
 
@@ -222,17 +295,12 @@ export function activate(context: vscode.ExtensionContext) {
 			const { repositories, repositoryDirectory, hostApp } = parseConfig(configContents);
 			const missing = repositoryDirectory ? [] : repositories.filter(repository => repository.apps.length && !repository.directory);
 			if (missing.length) {
-				const rootAction = 'Choose Shared Root';
-				const individualAction = 'Choose Repository Folder';
 				const selected = await vscode.window.showErrorMessage(
-					`Lokalyft: No folder configured for: ${missing.map(repository => repository.name).join(', ')}.`,
-					rootAction,
-					individualAction
+					`Lokalyft: No folder configured for: ${missing.map(repository => repository.name).join(', ')}. Set repositoryDirectory or each repository's directory in the configuration.`,
+					'Open Configuration'
 				);
-				if (selected === rootAction) {
-					await vscode.commands.executeCommand('lokalyft.updateRepositoryDirectory');
-				} else if (selected === individualAction) {
-					await vscode.commands.executeCommand('lokalyft.updateRepositoryPath');
+				if (selected === 'Open Configuration') {
+					await vscode.commands.executeCommand('lokalyft.openConfiguration');
 				}
 				return;
 			}
