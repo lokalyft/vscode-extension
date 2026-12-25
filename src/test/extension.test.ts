@@ -3,9 +3,31 @@ import * as vscode from 'vscode';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { actionGroups, sidebarHtml } from '../sidebar';
 
 suite('Extension Test Suite', () => {
 	vscode.window.showInformationMessage('Start all tests.');
+
+	test('Activity Bar cards retain each grouped action', () => {
+		assert.deepStrictEqual(actionGroups.map(group => ({
+			label: group.label,
+			commands: group.actions.map(action => action.command)
+		})), [
+			{ label: 'Setup Repositories', commands: ['lokalyft.setupRepositories', 'lokalyft.updateRepositoryDirectory', 'lokalyft.updateRepositoryPath'] },
+			{ label: 'Run Apps', commands: ['lokalyft.runApps', 'lokalyft.stopApps'] },
+			{ label: 'Config', commands: ['lokalyft.openConfiguration'] }
+		]);
+		const html = sidebarHtml('vscode-resource:/sidebar.css', 'vscode-resource:');
+		const cards = [...html.matchAll(/<details class="card" open>([\s\S]*?)<\/details>/g)];
+		assert.strictEqual(cards.length, actionGroups.length);
+		actionGroups.forEach((group, index) => {
+			assert.ok(cards[index][1].includes(`<summary>${group.label}</summary>`));
+			assert.deepStrictEqual(
+				[...cards[index][1].matchAll(/href="command:([^"]+)"/g)].map(match => match[1]),
+				group.actions.map(action => action.command)
+			);
+		});
+	});
 
 	test('Sample test', () => {
 		assert.strictEqual(-1, [1, 2, 3].indexOf(5));

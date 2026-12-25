@@ -4,6 +4,7 @@ import * as vscode from 'vscode';
 import { AppUrlParser, BrowserLaunch } from './appUrls';
 import { ensureConfiguration } from './configuration';
 import { parseConfig, runApps, setupRepositories, withRepositoryDirectory, withRepositoryPath } from './repositories';
+import { LokalyftSidebarProvider } from './sidebar';
 
 interface AppTerminal {
 	name: string;
@@ -19,6 +20,9 @@ export function activate(context: vscode.ExtensionContext) {
 	const output = vscode.window.createOutputChannel('Lokalyft');
 	const appTerminals = new Map<vscode.Terminal, AppTerminal>();
 	context.subscriptions.push(output);
+	context.subscriptions.push(
+		vscode.window.registerWebviewViewProvider('lokalyft.actions', new LokalyftSidebarProvider(context.extensionUri))
+	);
 	context.subscriptions.push(vscode.window.onDidCloseTerminal(terminal => {
 		const app = appTerminals.get(terminal);
 		if (app?.timer) {

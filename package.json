@@ -14,9 +14,43 @@
   "main": "./dist/extension.js",
   "files": [
     "dist/extension.js",
-    ".lokalyft.config.json"
+    ".lokalyft.config.json",
+    "resources/lokalyft.svg",
+    "resources/sidebar.css"
   ],
   "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "lokalyft",
+          "title": "Lokalyft",
+          "icon": "resources/lokalyft.svg"
+        }
+      ]
+    },
+    "views": {
+      "lokalyft": [
+        {
+          "id": "lokalyft.actions",
+          "name": "Actions",
+          "type": "webview"
+        }
+      ]
+    },
+    "menus": {
+      "view/title": [
+        {
+          "command": "lokalyft.runApps",
+          "when": "view == lokalyft.actions",
+          "group": "navigation"
+        },
+        {
+          "command": "lokalyft.stopApps",
+          "when": "view == lokalyft.actions",
+          "group": "navigation"
+        }
+      ]
+    },
     "commands": [
       {
         "command": "lokalyft.openConfiguration",
@@ -28,11 +62,13 @@
       },
       {
         "command": "lokalyft.runApps",
-        "title": "Lokalyft: Run Apps"
+        "title": "Lokalyft: Run Apps",
+        "icon": "$(play)"
       },
       {
         "command": "lokalyft.stopApps",
-        "title": "Lokalyft: Stop Apps"
+        "title": "Lokalyft: Stop Apps",
+        "icon": "$(stop-circle)"
       },
       {
         "command": "lokalyft.updateRepositoryDirectory",

@@ -2,6 +2,10 @@
 
 lokalyft is a Visual Studio Code extension that provides enhanced local development capabilities.
 
+## Activity Bar
+
+Open **Lokalyft** in the Activity Bar to access its actions in separate, collapsible **Setup Repositories**, **Run Apps**, and **Config** cards.
+
 ## Clone and set up repositories
 
 Run **Lokalyft: Open Configuration** from the Command Palette to open the shared configuration. On first use, Lokalyft copies the bundled example to its user storage. Edit and save it to configure your repositories:

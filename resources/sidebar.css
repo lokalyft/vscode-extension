@@ -1,0 +1,57 @@
+body {
+	padding: 12px;
+	color: var(--vscode-sideBar-foreground);
+	font-family: var(--vscode-font-family);
+	font-size: var(--vscode-font-size);
+}
+
+main {
+	display: grid;
+	gap: 12px;
+}
+
+.card {
+	overflow: hidden;
+	border: 1px solid var(--vscode-contrastBorder, var(--vscode-widget-border, var(--vscode-panel-border)));
+	border-radius: 6px;
+	background: var(--vscode-editorWidget-background);
+}
+
+summary {
+	padding: 12px;
+	font-weight: 600;
+	cursor: pointer;
+}
+
+.actions {
+	display: grid;
+	gap: 2px;
+	padding: 0 6px 6px;
+}
+
+.actions a {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 8px;
+	border-radius: 4px;
+	color: var(--vscode-foreground);
+	text-decoration: none;
+	overflow-wrap: anywhere;
+}
+
+.actions a:hover {
+	background: var(--vscode-list-hoverBackground);
+}
+
+summary:focus-visible,
+.actions a:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: -1px;
+}
+
+.arrow {
+	flex: none;
+	color: var(--vscode-descriptionForeground);
+}
