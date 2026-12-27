@@ -16,7 +16,8 @@
     "dist/extension.js",
     ".lokalyft.config.json",
     "resources/lokalyft.svg",
-    "resources/sidebar.css"
+    "resources/sidebar.css",
+    "resources/sidebar.js"
   ],
   "contributes": {
     "viewsContainers": {

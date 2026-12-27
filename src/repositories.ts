@@ -12,6 +12,7 @@ export interface AdditionalScripts {
 export interface App {
 	name: string;
 	directory: string;
+	enabled?: boolean;
 	runCommand?: string;
 	runArgs?: string[];
 	additionalCommand?: {
@@ -55,6 +56,7 @@ function validateScriptArgs(args: unknown, label: string): asserts args is strin
 interface RepositoryBase {
 	name: string;
 	url: string;
+	enabled?: boolean;
 	directory?: string;
 	apps: App[];
 }
@@ -119,6 +121,9 @@ export function parseConfig(contents: string): LokalyftConfig {
 			throw new Error(`Duplicate repository name: ${item.name}.`);
 		}
 		names.add(name);
+		if ('enabled' in item && typeof item.enabled !== 'boolean') {
+			throw new Error(`${label} enabled must be a boolean.`);
+		}
 		const pending = 'pendingDiscovery' in item && item.pendingDiscovery === true;
 		if ('pendingDiscovery' in item && !pending) {
 			throw new Error(`${label} pendingDiscovery must be true when present.`);
@@ -153,6 +158,9 @@ export function parseConfig(contents: string): LokalyftConfig {
 				throw new Error(`Duplicate app name in ${item.name}: ${app.name}.`);
 			}
 			appNames.add(app.name.toLowerCase());
+			if ('enabled' in app && typeof app.enabled !== 'boolean') {
+				throw new Error(`${appLabel} enabled must be a boolean.`);
+			}
 			if (!('directory' in app) || typeof app.directory !== 'string' || !app.directory.trim() ||
 				path.isAbsolute(app.directory) || path.win32.isAbsolute(app.directory) ||
 				app.directory.split(/[\\/]/).includes('..') || /[\\:\0]/.test(app.directory)) {
@@ -213,7 +221,7 @@ export function parseConfig(contents: string): LokalyftConfig {
 				});
 				extra = { scripts };
 			}
-			return { name: app.name, directory: app.directory, ...(runCommand ? { runCommand } : {}), ...(runArgs ? { runArgs } : {}),
+			return { name: app.name, directory: app.directory, ...('enabled' in app && typeof app.enabled === 'boolean' ? { enabled: app.enabled } : {}), ...(runCommand ? { runCommand } : {}), ...(runArgs ? { runArgs } : {}),
 				...(additionalCommand ? { additionalCommand } : {}),
 				...(extra ? { additionalCommands: extra.scripts } : {}) };
 		});
@@ -221,6 +229,7 @@ export function parseConfig(contents: string): LokalyftConfig {
 		const common = {
 			name: item.name,
 			url: item.url,
+			...('enabled' in item && typeof item.enabled === 'boolean' ? { enabled: item.enabled } : {}),
 			...(directory ? { directory } : {}),
 			apps
 		};
@@ -246,6 +255,40 @@ export function parseConfig(contents: string): LokalyftConfig {
 		hostApp = config.hostApp;
 	}
 	return { ...(repositoryDirectory ? { repositoryDirectory } : {}), ...(hostApp ? { hostApp } : {}), repositories };
+}
+
+export function withEnabledState(contents: string, repositoryName: string, appName: string | undefined, enabled: boolean): string {
+	parseConfig(contents);
+	const config: unknown = JSON.parse(contents);
+	if (typeof config !== 'object' || config === null || !('repositories' in config) || !Array.isArray(config.repositories)) {
+		throw new Error('.lokalyft.config.json must contain a repositories array.');
+	}
+	let found = false;
+	const repositories = config.repositories.map((repository: unknown) => {
+		if (typeof repository !== 'object' || repository === null || !('name' in repository) || repository.name !== repositoryName ||
+			!('apps' in repository) || !Array.isArray(repository.apps)) {
+			return repository;
+		}
+		if (appName === undefined) {
+			found = true;
+			return { ...repository, enabled, apps: repository.apps.map((app: object) => ({ ...app, enabled })) };
+		}
+		const apps = repository.apps.map((app: unknown) => {
+			if (typeof app === 'object' && app !== null && 'name' in app && app.name === appName) {
+				found = true;
+				return { ...app, enabled };
+			}
+			return 'enabled' in repository && repository.enabled === false && typeof app === 'object' && app !== null ? { ...app, enabled: false } : app;
+		});
+		return { ...repository, enabled: apps.some((app: unknown) =>
+			typeof app === 'object' && app !== null && (!('enabled' in app) || app.enabled !== false)), apps };
+	});
+	if (!found) {
+		throw new Error(`${appName === undefined ? 'Repository' : 'App'} not found in configuration: ${repositoryName}${appName === undefined ? '' : `/${appName}`}.`);
+	}
+	const updated = JSON.stringify({ ...config, repositories }, null, 2);
+	parseConfig(updated);
+	return `${updated}\n`;
 }
 
 function parseDirectory(directory: unknown, label: string): string | undefined {
@@ -382,7 +425,11 @@ export function withClonedRepository(contents: string, original: Repository, dis
 		if (typeof item === 'object' && item !== null && 'name' in item && item.name === original.name &&
 			'pendingDiscovery' in item) {
 			const { pendingDiscovery: _pendingDiscovery, ...other } = item;
-			return { ...other, mainBranch: discovered.mainBranch, packageManager: discovered.packageManager, directory: discovered.directory, apps: discovered.apps };
+			const apps = discovered.apps.map(app => {
+				const previous = current.apps.find(existing => existing.name.toLowerCase() === app.name.toLowerCase());
+				return previous?.enabled === undefined ? app : { ...app, enabled: previous.enabled };
+			});
+			return { ...other, mainBranch: discovered.mainBranch, packageManager: discovered.packageManager, directory: discovered.directory, apps };
 		}
 		return item;
 	});

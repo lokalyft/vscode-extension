@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promis
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { discoverRepository, findRepositories, withFoundRepositories } from '../findRepositories';
-import { additionalScripts, parseConfig, pendingRepositories, Repository, runApps, scriptArgs, setupRepositories, validateAppRunCommand, withAddedRepository, withAppRunSettings, withClonedRepository, withHostApp, withRepositoryDirectory } from '../repositories';
+import { additionalScripts, parseConfig, pendingRepositories, Repository, runApps, scriptArgs, setupRepositories, validateAppRunCommand, withAddedRepository, withAppRunSettings, withClonedRepository, withEnabledState, withHostApp, withRepositoryDirectory } from '../repositories';
 
 suite('Repository setup', () => {
 	let temp: string;
@@ -51,6 +51,39 @@ suite('Repository setup', () => {
 			assert.equal(updated.repositoryDirectory, temp);
 			assert.equal(updated.customValue, 'retained');
 		});
+
+	test('synchronizes repository and app enabled settings', () => {
+		const repository = { name: 'repo', mainBranch: 'main', url: 'source', packageManager: 'npm', custom: true,
+			apps: [{ name: 'web', directory: '.', custom: 1 }, { name: 'api', directory: '.', enabled: false }] };
+		const contents = JSON.stringify({ custom: 'kept', repositories: [repository] });
+		const appDisabled = withEnabledState(contents, 'repo', 'web', false);
+		const repoDisabled = withEnabledState(appDisabled, 'repo', undefined, false);
+		const repoEnabled = withEnabledState(repoDisabled, 'repo', undefined, true);
+		assert.deepEqual(JSON.parse(repoEnabled), { custom: 'kept', repositories: [{
+			...repository, enabled: true, apps: [{ ...repository.apps[0], enabled: true }, { ...repository.apps[1], enabled: true }]
+		}] });
+		const oneEnabled = withEnabledState(repoDisabled, 'repo', 'web', true);
+		assert.deepEqual(parseConfig(oneEnabled).repositories[0].apps.map(app => app.enabled), [true, false]);
+		assert.equal(parseConfig(oneEnabled).repositories[0].enabled, true);
+		const noneEnabled = withEnabledState(oneEnabled, 'repo', 'web', false);
+		assert.equal(parseConfig(noneEnabled).repositories[0].enabled, false);
+		const bothEnabled = withEnabledState(oneEnabled, 'repo', 'api', true);
+		assert.deepEqual(parseConfig(bothEnabled).repositories[0].apps.map(app => app.enabled), [true, true]);
+		const legacyDisabled = JSON.stringify({ repositories: [{ ...repository, enabled: false }] });
+		assert.deepEqual(parseConfig(withEnabledState(legacyDisabled, 'repo', 'web', true)).repositories[0].apps.map(app => app.enabled), [true, false]);
+		assert.throws(() => withEnabledState(contents, 'missing', undefined, false), /Repository not found/);
+		assert.throws(() => withEnabledState(contents, 'repo', 'missing', false), /App not found/);
+		assert.throws(() => parseConfig(JSON.stringify({ repositories: [{ ...repository, enabled: 'false' }] })), /enabled must be a boolean/);
+		assert.throws(() => parseConfig(JSON.stringify({ repositories: [{ ...repository, apps: [{ name: 'web', directory: '.', enabled: 0 }] }] })), /enabled must be a boolean/);
+		const pending = { name: 'repo', url: 'source', pendingDiscovery: true as const, enabled: false,
+			apps: [{ name: 'web', directory: '.', enabled: false }] };
+		const cloned = withClonedRepository(JSON.stringify({ repositories: [pending] }), pending, {
+			...repository, packageManager: 'npm', directory: temp, apps: [{ name: 'web', directory: '.' }]
+		});
+		const discovered = parseConfig(cloned).repositories[0];
+		assert.strictEqual(discovered.enabled, false);
+		assert.strictEqual(discovered.apps[0].enabled, false);
+	});
 
 		test('updates only the selected app run settings and validates them', () => {
 			const config = {

@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { parseConfig, Repository } from './repositories';
 
-export function sidebarHtml(stylesheetUri: string, cspSource: string, clonedRepositories: string[] = [], pendingRepositories: string[] = [], repositories: Repository[] = [], runningApps: ReadonlySet<string> = new Set(), hostApp?: string): string {
+export function sidebarHtml(stylesheetUri: string, cspSource: string, clonedRepositories: string[] = [], pendingRepositories: string[] = [], repositories: Repository[] = [], runningApps: ReadonlySet<string> = new Set(), hostApp?: string, scriptUri = ''): string {
 	const folderIcon = '<svg class="repository-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 19V5a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>';
 	const cloneIcon = '<svg class="repository-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>';
 	const repoIcon = '<svg class="repository-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4a2 2 0 0 1 2-2h12v17H7a2 2 0 0 1-2-2V4Zm0 13a2 2 0 0 1 2-2h12M9 19v3l3-1.5 3 1.5v-3"/></svg>';
@@ -18,32 +18,42 @@ export function sidebarHtml(stylesheetUri: string, cspSource: string, clonedRepo
 					${pending && names.length ? `<a class="secondary-button clone-pending" href="command:lokalyft.setupRepositories">${cloneIcon}Clone Pending</a>` : ''}
 				</div>
 			</details>`;
-	const services = repositories.flatMap(repository => {
-		if (repository.pendingDiscovery && !repository.apps.length) {
-			return [{ name: repository.name, pending: true, editable: false }];
-		}
-		return repository.apps.map(app => ({ name: `${repository.name}/${app.name}`, pending: repository.pendingDiscovery === true, editable: true }));
-	});
+	const serviceGroups = repositories.map(repository => ({
+		name: repository.name,
+		appCount: repository.apps.length,
+		enabled: repository.enabled !== false && (repository.apps.length === 0 || repository.apps.every(app => app.enabled !== false)),
+		partial: repository.enabled !== false && repository.apps.some(app => app.enabled !== false) && repository.apps.some(app => app.enabled === false),
+		services: repository.pendingDiscovery && !repository.apps.length
+			? [{ name: repository.name, repositoryName: repository.name, displayName: 'Apps awaiting discovery', pending: true, editable: false, enabled: true, repositoryEnabled: repository.enabled !== false }]
+			: repository.apps.map(app => ({ name: `${repository.name}/${app.name}`, repositoryName: repository.name, displayName: app.name, pending: repository.pendingDiscovery === true, editable: true, enabled: repository.enabled !== false && app.enabled !== false, repositoryEnabled: repository.enabled !== false }))
+	}));
+	const services = serviceGroups.flatMap(group => group.services);
 	const runningCount = services.filter(service => !service.pending && runningApps.has(service.name)).length;
 	const commandLink = (command: string, name: string) => `command:${command}?${encodeURIComponent(JSON.stringify([name]))}`;
-	const serviceRows = services.map(service => {
+	const enabledCheckbox = (repository: string, app: string | undefined, enabled: boolean, partial = false) =>
+		`<input type="checkbox" class="enabled-checkbox" data-repository="${escapeHtml(repository)}"${app === undefined ? '' : ` data-app="${escapeHtml(app)}"`}${partial ? ' data-indeterminate="true"' : ''} aria-label="Enable ${app === undefined ? `repository ${escapeHtml(repository)}` : escapeHtml(`${repository}/${app}`)}"${enabled ? ' checked' : ''}>`;
+	const serviceRows = (groupServices: typeof services) => groupServices.map(service => {
 		const running = !service.pending && runningApps.has(service.name);
 		const isHost = hostApp === service.name;
 		const name = escapeHtml(service.name);
 		return `<li class="service-row${isHost ? ' host-app' : ''}">
-			<span class="service-name">${name}</span>
-			<span class="service-status ${service.pending ? 'needs-cloning' : running ? 'running' : ''}">${service.pending ? 'Needs cloning' : running ? 'Running' : 'Stopped'}</span>
+			${service.editable ? enabledCheckbox(service.repositoryName, service.displayName, service.enabled) : ''}
+			<div class="service-details">
+				<span class="service-name">${escapeHtml(service.displayName)}</span>
+				${isHost ? '<span class="service-host-label">Host</span>' : ''}
+				<span class="service-status ${service.pending ? 'needs-cloning' : running ? 'running' : ''}">${!service.repositoryEnabled ? 'Repository disabled' : !service.enabled ? 'Disabled' : service.pending ? 'Needs cloning' : running ? 'Running' : 'Stopped'}</span>
+			</div>
 			<div class="service-actions">${service.pending
 				? '<a class="service-button clone-service" href="command:lokalyft.setupRepositories">Clone to Run</a>'
-				: `${running
+				: `${!service.enabled || !service.repositoryEnabled
 					? '<span class="service-button disabled" aria-disabled="true">Run</span>'
+					: running
+					? `<a class="service-button run-service" href="${commandLink('lokalyft.rerunApp', service.name)}" aria-label="Rerun ${name}">&#9654; Rerun</a>`
 					: `<a class="service-button run-service" href="${commandLink('lokalyft.runApp', service.name)}" aria-label="Run ${name}">&#9654; Run</a>`}
 				${running
 					? `<a class="service-button stop-service" href="${commandLink('lokalyft.stopApp', service.name)}" aria-label="Stop ${name}">&#9632; Stop</a>`
 					: '<span class="service-button disabled" aria-disabled="true">Stop</span>'}
-				${running ? `<a class="service-button service-terminal" href="${commandLink('lokalyft.showAppTerminal', service.name)}" aria-label="Show terminal for ${name}" title="Show terminal for ${name}">${terminalIcon}</a>` : ''}
-				${!isHost ? `<a class="service-button host-service" href="${commandLink('lokalyft.setHostApp', service.name)}" aria-label="Make ${name} the host app">Make Host</a>` : ''}`}
-				${isHost ? `<a class="service-button host-service" href="${commandLink('lokalyft.clearHostApp', service.name)}" aria-label="Remove ${name} as host app">Remove Host</a>` : ''}
+				${running ? `<a class="service-button service-terminal" href="${commandLink('lokalyft.showAppTerminal', service.name)}" aria-label="Show terminal for ${name}" title="Show terminal for ${name}">${terminalIcon}</a>` : ''}`}
 				${service.editable ? `<a class="service-button edit-service" href="${commandLink('lokalyft.editAppRunSettings', service.name)}" aria-label="Edit run settings for ${name}">Edit Run</a>` : ''}
 			</div>
 		</li>`;
@@ -53,8 +63,9 @@ export function sidebarHtml(stylesheetUri: string, cspSource: string, clonedRepo
 <head>
 	<meta charset="UTF-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1.0">
-	<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${cspSource};">
+	<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${cspSource}; script-src ${cspSource};">
 	<link rel="stylesheet" href="${stylesheetUri}">
+	${scriptUri ? `<script src="${scriptUri}" defer></script>` : ''}
 	<title>Lokalyft Actions</title>
 </head>
 <body>
@@ -71,9 +82,16 @@ export function sidebarHtml(stylesheetUri: string, cspSource: string, clonedRepo
 			<div class="service-content">
 				<div class="service-actions all-actions">
 					<a class="service-button run-service" href="command:lokalyft.runApps">&#9654; Run All</a>
-					<a class="service-button stop-service" href="command:lokalyft.stopApps">&#9632; Stop All</a>
+					${runningApps.size
+						? '<a class="service-button stop-service" href="command:lokalyft.stopApps">&#9632; Stop All</a>'
+						: '<span class="service-button disabled" aria-disabled="true">&#9632; Stop All</span>'}
+					<a class="service-button host-service" href="command:lokalyft.setHostApp">Set Host</a>
 				</div>
-				${services.length ? `<ul class="service-list">${serviceRows}</ul>` : '<p class="services-empty">No app services configured.</p>'}
+				${serviceGroups.length ? serviceGroups.map(group => `<section class="service-group">
+					<h3 class="service-group-title">${enabledCheckbox(group.name, undefined, group.enabled, group.partial)}${repoIcon}${escapeHtml(group.name)} <span class="service-group-count">(${group.appCount} ${group.appCount === 1 ? 'app' : 'apps'})</span>
+					</h3>
+					<ul class="service-list">${serviceRows(group.services)}</ul>
+				</section>`).join('') : '<p class="services-empty">No app services configured.</p>'}
 			</div>
 		</details>
 	</main>
@@ -181,13 +199,31 @@ export class LokalyftSidebarProvider implements vscode.WebviewViewProvider {
 		const resources = vscode.Uri.joinPath(this.extensionUri, 'resources');
 		view.webview.options = {
 			localResourceRoots: [resources],
+			enableScripts: true,
 			enableCommandUris: [
 				'lokalyft.addRepository', 'lokalyft.findRepositories', 'lokalyft.setupRepositories',
 				'lokalyft.openConfiguration', 'lokalyft.runApps', 'lokalyft.stopApps', 'lokalyft.showActions',
-				'lokalyft.runApp', 'lokalyft.stopApp', 'lokalyft.showAppTerminal', 'lokalyft.setHostApp', 'lokalyft.clearHostApp',
+				'lokalyft.runApp', 'lokalyft.rerunApp', 'lokalyft.stopApp', 'lokalyft.showAppTerminal', 'lokalyft.setHostApp', 'lokalyft.clearHostApp',
 				'lokalyft.editAppRunSettings'
 			]
 		};
+		view.webview.onDidReceiveMessage(async (message: unknown) => {
+			if (typeof message !== 'object' || message === null || !('type' in message) || message.type !== 'setEnabled' ||
+				!('repository' in message) || typeof message.repository !== 'string' ||
+				!('app' in message) || (message.app !== null && typeof message.app !== 'string') ||
+				!('enabled' in message) || typeof message.enabled !== 'boolean') {
+				void vscode.window.showErrorMessage('Lokalyft: Invalid enabled setting.');
+				await this.refresh();
+				return;
+			}
+			try {
+				await vscode.commands.executeCommand('lokalyft.setEnabled', message.repository, message.app, message.enabled);
+			} catch (error) {
+				void vscode.window.showErrorMessage(`Lokalyft: Could not change enabled setting: ${error instanceof Error ? error.message : String(error)}`);
+			} finally {
+				await this.refresh();
+			}
+		});
 		view.onDidDispose(() => {
 			this.view = undefined;
 			this.refreshVersion++;
@@ -216,6 +252,7 @@ export class LokalyftSidebarProvider implements vscode.WebviewViewProvider {
 		const version = ++this.refreshVersion;
 		const resources = vscode.Uri.joinPath(this.extensionUri, 'resources');
 		const stylesheet = view.webview.asWebviewUri(vscode.Uri.joinPath(resources, 'sidebar.css')).toString();
+		const script = view.webview.asWebviewUri(vscode.Uri.joinPath(resources, 'sidebar.js')).toString();
 		const logo = view.webview.asWebviewUri(vscode.Uri.joinPath(resources, 'lokalyft.svg')).toString();
 		let state: ConfigurationState;
 		try {
@@ -235,7 +272,8 @@ export class LokalyftSidebarProvider implements vscode.WebviewViewProvider {
 				state.kind === 'configured' ? state.pendingRepositories : [],
 				state.kind === 'configured' ? state.repositories : [],
 				this.runningApps(),
-				state.kind === 'configured' ? state.hostApp : undefined
+				state.kind === 'configured' ? state.hostApp : undefined,
+				script
 			)
 			: setupHtml(stylesheet, view.webview.cspSource, logo, state);
 	}

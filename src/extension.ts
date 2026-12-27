@@ -6,7 +6,7 @@ import { promptAppRunSettings } from './appRunSettings';
 import { AppUrlParser, browserLaunchNames, BrowserLaunch } from './appUrls';
 import { ensureConfiguration } from './configuration';
 import { discoverRepository, findRepositories, withFoundRepositories } from './findRepositories';
-import { additionalScripts, parseConfig, pendingRepositories, runApps, scriptArgs, setupRepositories, validateAppRunCommand, withAddedRepository, withAppRunSettings, withClonedRepository, withHostApp, withRepositoryDirectory } from './repositories';
+import { additionalScripts, LokalyftConfig, parseConfig, pendingRepositories, runApps, scriptArgs, setupRepositories, validateAppRunCommand, withAddedRepository, withAppRunSettings, withClonedRepository, withEnabledState, withHostApp, withRepositoryDirectory } from './repositories';
 import { configurationState, LokalyftSidebarProvider } from './sidebar';
 
 interface AppTerminal {
@@ -20,6 +20,28 @@ interface AppTerminal {
 	integrationListener?: vscode.Disposable;
 	startListener?: vscode.Disposable;
 	browserLaunch?: BrowserLaunch;
+}
+
+type HostPickItem = vscode.QuickPickItem & { hostApp: string | null };
+
+export async function promptHostApp(
+	config: LokalyftConfig,
+	pick: (items: HostPickItem[], options: vscode.QuickPickOptions) => Thenable<HostPickItem | undefined> =
+		(items, options) => vscode.window.showQuickPick(items, options)
+): Promise<string | null | undefined> {
+	const items: HostPickItem[] = config.repositories.filter(repository => !repository.pendingDiscovery && repository.enabled !== false)
+		.flatMap(repository => repository.apps.filter(app => app.enabled !== false).map(app => {
+			const name = `${repository.name}/${app.name}`;
+			return { label: name, description: name === config.hostApp ? 'Current host' : undefined, hostApp: name };
+		}));
+	if (config.hostApp) {
+		items.push({ label: 'Remove host selection', hostApp: null });
+	}
+	if (!items.length) {
+		void vscode.window.showInformationMessage('Lokalyft: No enabled apps available to set as host.');
+		return undefined;
+	}
+	return (await pick(items, { placeHolder: 'Select the app whose URL should open automatically' }))?.hostApp;
 }
 
 export function activate(context: vscode.ExtensionContext) {
@@ -98,8 +120,8 @@ export function activate(context: vscode.ExtensionContext) {
 			}
 		}),
 		configWatcher,
-		configWatcher.onDidCreate(() => void sidebar.refresh(true)),
-		configWatcher.onDidChange(() => void sidebar.refresh(true)),
+		configWatcher.onDidCreate(() => { void sidebar.refresh(true); void reconcileEnabledApps(); }),
+		configWatcher.onDidChange(() => { void sidebar.refresh(true); void reconcileEnabledApps(); }),
 		configWatcher.onDidDelete(() => void sidebar.refresh(true))
 	);
 
@@ -114,8 +136,9 @@ export function activate(context: vscode.ExtensionContext) {
 
 	let addingRepository = false;
 	let editingApp = false;
+	let changingEnabled = false;
 	context.subscriptions.push(vscode.commands.registerCommand('lokalyft.addRepository', async () => {
-		if (addingRepository || editingApp) {
+		if (addingRepository || editingApp || changingEnabled) {
 			void vscode.window.showWarningMessage('Lokalyft: Finish the current repository operation first.');
 			return;
 		}
@@ -149,7 +172,7 @@ export function activate(context: vscode.ExtensionContext) {
 	}));
 
 	context.subscriptions.push(vscode.commands.registerCommand('lokalyft.findRepositories', async () => {
-		if (addingRepository || editingApp) {
+		if (addingRepository || editingApp || changingEnabled) {
 			void vscode.window.showWarningMessage('Lokalyft: Finish the current repository operation first.');
 			return;
 		}
@@ -212,7 +235,7 @@ export function activate(context: vscode.ExtensionContext) {
 	}));
 
 	context.subscriptions.push(vscode.commands.registerCommand('lokalyft.setupRepositories', async () => {
-		if (addingRepository || editingApp) {
+		if (addingRepository || editingApp || changingEnabled) {
 			void vscode.window.showWarningMessage('Lokalyft: Finish the current repository operation first.');
 			return;
 		}
@@ -299,9 +322,110 @@ export function activate(context: vscode.ExtensionContext) {
 		}
 	}));
 
+	const disposeAppTerminals = (name?: string): number => {
+		const terminals = [...appTerminals].filter(([, app]) => !name || app.name === name);
+		for (const [terminal, app] of terminals) {
+			if (app.timer) {
+				clearTimeout(app.timer);
+			}
+			app.integrationListener?.dispose();
+			app.startListener?.dispose();
+			app.browserLaunch?.cancel();
+			appTerminals.delete(terminal);
+			terminal.dispose();
+		}
+		return terminals.length;
+	};
+
+	let reconciliationVersion = 0;
+	async function reconcileEnabledApps(): Promise<void> {
+		const version = ++reconciliationVersion;
+		try {
+			const contents = Buffer.from(await vscode.workspace.fs.readFile(await configurationUri())).toString('utf8');
+			const state = configurationState(contents);
+			if (version !== reconciliationVersion || state.kind !== 'configured') {
+				return;
+			}
+			const disabled = new Set(state.repositories.flatMap(repository => repository.apps
+				.filter(app => repository.enabled === false || app.enabled === false)
+				.map(app => `${repository.name}/${app.name}`)));
+			for (const name of disabled) {
+				disposeAppTerminals(name);
+			}
+			if (disabled.size) { void sidebar.refresh(); }
+		} catch (error) {
+			reportError(error);
+		}
+	}
+
+	const closeAppTerminals = async (name: string): Promise<void> => {
+		const terminals = [...appTerminals].filter(([, app]) => app.name === name);
+		if (terminals.some(([, app]) => app.running && !app.execution && !app.timer)) {
+			throw new Error(`Cannot rerun ${name} without shell integration to confirm its scripts have stopped. Stop the app before running it again.`);
+		}
+		const executing = new Map(terminals.filter(([, app]) => app.running && app.execution)
+			.map(([terminal, app]) => [terminal, app.execution!]));
+		for (const [, app] of terminals) {
+			if (app.timer) { clearTimeout(app.timer); app.timer = undefined; }
+			app.integrationListener?.dispose();
+			app.integrationListener = undefined;
+			app.startNext = undefined;
+			app.startListener?.dispose();
+			app.startListener = undefined;
+			app.browserLaunch?.cancel();
+		}
+		if (executing.size) {
+			let endListener: vscode.Disposable | undefined;
+			let closeListener: vscode.Disposable | undefined;
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			try {
+				await new Promise<void>((resolve, reject) => {
+					timer = setTimeout(() => reject(new Error(`Timed out waiting for ${name} scripts to stop.`)), 10000);
+					endListener = vscode.window.onDidEndTerminalShellExecution(event => {
+						if (executing.get(event.terminal) === event.execution) {
+							executing.delete(event.terminal);
+							if (!executing.size) { resolve(); }
+						}
+					});
+					closeListener = vscode.window.onDidCloseTerminal(terminal => {
+						if (executing.has(terminal)) {
+							reject(new Error(`${name} terminal closed before its script stopped.`));
+						}
+					});
+					for (const [terminal] of terminals) {
+						if (executing.has(terminal)) { terminal.sendText('\x03', false); }
+					}
+				});
+			} finally {
+				if (timer) { clearTimeout(timer); }
+				endListener?.dispose();
+				closeListener?.dispose();
+			}
+		}
+		const remaining = new Set(terminals.filter(([terminal]) => appTerminals.has(terminal)).map(([terminal]) => terminal));
+		if (!remaining.size) {
+			return;
+		}
+		await new Promise<void>((resolve, reject) => {
+			const timer = setTimeout(() => {
+				listener.dispose();
+				reject(new Error(`Timed out waiting for ${name} terminals to close.`));
+			}, 10000);
+			const listener = vscode.window.onDidCloseTerminal(terminal => {
+				remaining.delete(terminal);
+				if (!remaining.size) {
+					clearTimeout(timer);
+					listener.dispose();
+					resolve();
+				}
+			});
+			disposeAppTerminals(name);
+		});
+	};
+
 	let startingApps = false;
-	const startApps = async (selectedApp?: string) => {
-		if (startingApps || editingApp) {
+	const startApps = async (selectedApp?: string, rerun = false) => {
+		if (startingApps || editingApp || changingEnabled) {
 			void vscode.window.showWarningMessage('Lokalyft: Finish the current app operation first.');
 			return;
 		}
@@ -329,12 +453,17 @@ export function activate(context: vscode.ExtensionContext) {
 			if (selectedApp && !configuredNames.includes(selectedApp)) {
 				throw new Error(`App not found or pending cloning: ${selectedApp}.`);
 			}
+			const enabledNames = available.filter(repository => repository.enabled !== false)
+				.flatMap(repository => repository.apps.filter(app => app.enabled !== false).map(app => `${repository.name}/${app.name}`));
+			if (selectedApp && !enabledNames.includes(selectedApp)) {
+				throw new Error(`App or repository is disabled: ${selectedApp}.`);
+			}
 			const running = new Set([...appTerminals.values()].filter(app => app.running).map(app => app.name));
 			const repositories = available.map(repository => ({
 				...repository,
 				apps: repository.apps.filter(app => {
 					const name = `${repository.name}/${app.name}`;
-					return (!selectedApp || selectedApp === name) && !running.has(name);
+					return enabledNames.includes(name) && (!selectedApp || selectedApp === name) && (rerun || !running.has(name));
 				})
 			})).filter(repository => repository.apps.length);
 			if (!repositories.length) {
@@ -355,7 +484,7 @@ export function activate(context: vscode.ExtensionContext) {
 
 			let browserLaunch: BrowserLaunch | undefined;
 			let browserTimeout: ReturnType<typeof setTimeout> | undefined;
-			const launchNames = browserLaunchNames(configuredNames, hostApp, selectedApp);
+			const launchNames = browserLaunchNames(enabledNames, hostApp, selectedApp);
 			if (hostApp && launchNames) {
 				browserLaunch = new BrowserLaunch(
 					launchNames,
@@ -374,7 +503,7 @@ export function activate(context: vscode.ExtensionContext) {
 					new Error('Timed out waiting for app Local: URLs; the browser was not opened.')
 				), 60000);
 				for (const app of appTerminals.values()) {
-					if (app.primary && app.running && launchNames.includes(app.name)) {
+					if (app.primary && app.running && launchNames.includes(app.name) && !(rerun && app.name === selectedApp)) {
 						app.browserLaunch?.cancel();
 						app.browserLaunch = browserLaunch;
 						if (app.url) {
@@ -384,12 +513,15 @@ export function activate(context: vscode.ExtensionContext) {
 				}
 			} else if (!selectedApp) {
 				void vscode.window.showWarningMessage(hostApp
-					? 'Lokalyft: The host app is pending cloning; the browser will not open automatically.'
+					? 'Lokalyft: The host app is disabled or pending cloning; the browser will not open automatically.'
 					: 'Lokalyft: hostApp is not configured; the browser will not open automatically.');
 			}
 			try {
 				await runApps(repositories, repositoryDirectory, async (command, args, cwd, repository, configuredApp) => {
 					const appName = `${repository.name}/${configuredApp.name}`;
+					if (rerun) {
+						await closeAppTerminals(appName);
+					}
 					const additional = additionalScripts(configuredApp);
 					const extraScripts = additional?.scripts ?? [];
 					const primarySequence: string[][] = [];
@@ -516,6 +648,7 @@ export function activate(context: vscode.ExtensionContext) {
 		} catch (error) {
 			reportError(error);
 		} finally {
+			await reconcileEnabledApps();
 			startingApps = false;
 		}
 	};
@@ -527,6 +660,13 @@ export function activate(context: vscode.ExtensionContext) {
 		}
 		return startApps(name);
 	}));
+	context.subscriptions.push(vscode.commands.registerCommand('lokalyft.rerunApp', (name: unknown) => {
+		if (typeof name !== 'string' || !name) {
+			reportError(new Error('Invalid app name.'));
+			return;
+		}
+		return startApps(name, true);
+	}));
 	let settingHostApp = false;
 	const updateHostApp = async (name: unknown, clear: boolean) => {
 		if ((clear && (typeof name !== 'string' || !name)) ||
@@ -534,7 +674,7 @@ export function activate(context: vscode.ExtensionContext) {
 			reportError(new Error('Invalid app name.'));
 			return;
 		}
-		if (addingRepository || startingApps || settingHostApp || editingApp) {
+		if (addingRepository || startingApps || settingHostApp || editingApp || changingEnabled) {
 			void vscode.window.showWarningMessage('Lokalyft: Finish the current operation before changing the host app.');
 			return;
 		}
@@ -545,32 +685,35 @@ export function activate(context: vscode.ExtensionContext) {
 				throw new Error('Save the Lokalyft configuration before changing the host app.');
 			}
 			const contents = Buffer.from(await vscode.workspace.fs.readFile(configUri)).toString('utf8');
+			const config = parseConfig(contents);
 			let hostApp = name;
 			if (clear) {
-				if (parseConfig(contents).hostApp !== name) {
+				if (config.hostApp !== name) {
 					throw new Error('The host app has changed. Refresh the Actions panel and try again.');
 				}
 				hostApp = undefined;
 			} else if (hostApp === undefined) {
-				const config = parseConfig(contents);
-				const apps = config.repositories.filter(repository => !repository.pendingDiscovery)
-					.flatMap(repository => repository.apps.map(app => `${repository.name}/${app.name}`));
-				hostApp = await vscode.window.showQuickPick(apps, { placeHolder: 'Select the app whose URL should open automatically' });
-				if (!hostApp) {
+				hostApp = await promptHostApp(config);
+				if (hostApp === undefined) {
 					return;
 				}
+				if (vscode.workspace.textDocuments.some(document => document.uri.toString() === configUri.toString() && document.isDirty) ||
+					Buffer.from(await vscode.workspace.fs.readFile(configUri)).toString('utf8') !== contents) {
+					throw new Error('The Lokalyft configuration changed while selecting a host app. Try again.');
+				}
 			}
-			if (!clear && typeof hostApp !== 'string') {
+			if (!clear && hostApp !== null && typeof hostApp !== 'string') {
 				throw new Error('Invalid app name.');
 			}
-			await vscode.workspace.fs.writeFile(configUri, Buffer.from(withHostApp(contents, typeof hostApp === 'string' ? hostApp : undefined), 'utf8'));
-			if (clear) {
+			const selectedHost = typeof hostApp === 'string' ? hostApp : undefined;
+			await vscode.workspace.fs.writeFile(configUri, Buffer.from(withHostApp(contents, selectedHost), 'utf8'));
+			if (config.hostApp !== selectedHost) {
 				for (const app of appTerminals.values()) {
 					app.browserLaunch?.cancel();
 				}
 			}
 			await sidebar.refresh(true);
-			void vscode.window.showInformationMessage(clear ? 'Lokalyft: Host app selection removed.' : `Lokalyft: ${hostApp} is now the host app.`);
+			void vscode.window.showInformationMessage(selectedHost === undefined ? 'Lokalyft: Host app selection removed.' : `Lokalyft: ${selectedHost} is now the host app.`);
 		} catch (error) {
 			reportError(error);
 		} finally {
@@ -582,12 +725,45 @@ export function activate(context: vscode.ExtensionContext) {
 		vscode.commands.registerCommand('lokalyft.clearHostApp', (name: unknown) => updateHostApp(name, true))
 	);
 
+	context.subscriptions.push(vscode.commands.registerCommand('lokalyft.setEnabled', async (repository: unknown, app: unknown, enabled: unknown) => {
+		if (typeof repository !== 'string' || !repository || (app !== null && (typeof app !== 'string' || !app)) || typeof enabled !== 'boolean') {
+			reportError(new Error('Invalid repository or app enable setting.'));
+			return;
+		}
+		if (addingRepository || startingApps || settingHostApp || editingApp || changingEnabled) {
+			void vscode.window.showWarningMessage('Lokalyft: Finish the current operation before changing enabled settings.');
+			return;
+		}
+		changingEnabled = true;
+		try {
+			const uri = await configurationUri();
+			if (vscode.workspace.textDocuments.some(document => document.uri.toString() === uri.toString() && document.isDirty)) {
+				throw new Error('Save the Lokalyft configuration before changing enabled settings.');
+			}
+			const contents = Buffer.from(await vscode.workspace.fs.readFile(uri)).toString('utf8');
+			const updated = withEnabledState(contents, repository, typeof app === 'string' ? app : undefined, enabled);
+			await vscode.workspace.fs.writeFile(uri, Buffer.from(updated, 'utf8'));
+			if (!enabled) {
+				for (const terminal of appTerminals.values()) {
+					if (typeof app === 'string' ? terminal.name === `${repository}/${app}` : terminal.name.startsWith(`${repository}/`)) {
+						disposeAppTerminals(terminal.name);
+					}
+				}
+			}
+			await sidebar.refresh(true);
+		} catch (error) {
+			reportError(error);
+		} finally {
+			changingEnabled = false;
+		}
+	}));
+
 	context.subscriptions.push(vscode.commands.registerCommand('lokalyft.editAppRunSettings', async (name: unknown) => {
 		if (typeof name !== 'string' || !name) {
 			reportError(new Error('Invalid app name.'));
 			return;
 		}
-		if (addingRepository || startingApps || settingHostApp || editingApp) {
+		if (addingRepository || startingApps || settingHostApp || editingApp || changingEnabled) {
 			void vscode.window.showWarningMessage('Lokalyft: Finish the current operation before editing run settings.');
 			return;
 		}
@@ -639,20 +815,9 @@ export function activate(context: vscode.ExtensionContext) {
 			void vscode.window.showWarningMessage('Lokalyft: Wait until apps have finished starting before stopping them.');
 			return;
 		}
-		const terminals = [...appTerminals].filter(([, app]) => !name || app.name === name);
-		if (!terminals.length) {
+		if (!disposeAppTerminals(name)) {
 			void vscode.window.showInformationMessage(name ? `Lokalyft: No terminal for ${name}.` : 'Lokalyft: No app terminals to stop.');
 			return;
-		}
-
-		for (const [terminal, app] of terminals) {
-			if (app.timer) {
-				clearTimeout(app.timer);
-			}
-			app.integrationListener?.dispose();
-			app.browserLaunch?.cancel();
-			appTerminals.delete(terminal);
-			terminal.dispose();
 		}
 		void sidebar.refresh();
 		void vscode.window.showInformationMessage(name ? `Lokalyft: ${name} stopped.` : 'Lokalyft: App terminals stopped.');
