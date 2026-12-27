@@ -206,6 +206,22 @@ export function withRepositoryDirectory(contents: string, repositoryDirectory: s
 	return `${JSON.stringify({ ...config, repositoryDirectory }, null, 2)}\n`;
 }
 
+export function withHostApp(contents: string, hostApp: string | undefined): string {
+	const config = parseConfig(contents);
+	if (hostApp !== undefined && !config.repositories.some(repository =>
+		!repository.pendingDiscovery && repository.apps.some(app => `${repository.name}/${app.name}` === hostApp)
+	)) {
+		throw new Error(`Host app not found or pending cloning: ${hostApp}.`);
+	}
+	const parsed: unknown = JSON.parse(contents);
+	if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+		throw new Error('.lokalyft.config.json must contain a configuration object.');
+	}
+	const updated = JSON.stringify({ ...parsed, hostApp }, null, 2);
+	parseConfig(updated);
+	return `${updated}\n`;
+}
+
 export function withRepositoryDiscovery(contents: string, repositoryName: string, directory: string, apps: App[]): string {
 	if (!path.isAbsolute(directory)) {
 		throw new Error('Repository directory must be an absolute folder path.');

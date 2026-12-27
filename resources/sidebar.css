@@ -10,63 +10,343 @@ main {
 	gap: 12px;
 }
 
-.card {
+.repository-counts {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+	gap: 8px;
+	align-items: stretch;
+}
+
+.repository-panel {
+	min-width: 0;
 	overflow: hidden;
 	border: 1px solid var(--vscode-contrastBorder, var(--vscode-widget-border, var(--vscode-panel-border)));
-	border-radius: 6px;
+	border-radius: 8px;
 	background: var(--vscode-editorWidget-background);
 }
 
-summary {
-	padding: 12px;
-	font-weight: 600;
+.repository-panel summary {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 14px;
+	list-style: none;
 	cursor: pointer;
 }
 
-.actions {
-	display: grid;
-	gap: 2px;
-	padding: 0 6px 6px;
+.repository-panel summary::-webkit-details-marker {
+	display: none;
 }
 
-.actions a {
+.repository-panel summary::after {
+	content: '\203A';
+	color: var(--vscode-descriptionForeground);
+	font-size: 1.3em;
+	line-height: 1;
+}
+
+.repository-panel[open] summary::after {
+	transform: rotate(90deg);
+}
+
+.repository-panel summary:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: -2px;
+}
+
+.repository-panel-content {
+	padding: 12px 14px 14px;
+	border-top: 1px solid var(--vscode-contrastBorder, var(--vscode-widget-border, var(--vscode-panel-border)));
+}
+
+.repository-panel ul {
+	display: grid;
+	gap: 12px;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.repository-panel li {
 	display: flex;
 	align-items: center;
-	justify-content: space-between;
 	gap: 8px;
-	padding: 8px;
-	border-radius: 4px;
-	color: var(--vscode-foreground);
-	text-decoration: none;
+	min-width: 0;
+}
+
+.repository-icon {
+	flex: none;
+	width: 18px;
+	height: 18px;
+	color: var(--vscode-descriptionForeground);
+}
+
+.repository-panel.pending summary > .repository-icon {
+	color: var(--vscode-editorWarning-foreground);
+}
+
+.repository-title,
+.repository-name {
+	flex: 1;
+	min-width: 0;
 	overflow-wrap: anywhere;
 }
 
-.actions a:hover {
+.repository-title {
+	color: var(--vscode-foreground);
+	font-weight: 600;
+}
+
+.repository-count,
+.repository-status {
+	flex: none;
+	padding: 3px 8px;
+	border-radius: 999px;
+	font-size: 0.9em;
+	color: var(--status-color);
+	background: color-mix(in srgb, var(--status-color) 16%, transparent);
+}
+
+.repository-status {
+	border: 1px solid color-mix(in srgb, var(--status-color) 40%, transparent);
+}
+
+.repository-panel.cloned {
+	--status-color: var(--vscode-gitDecoration-addedResourceForeground, #3fbf8b);
+}
+
+.repository-panel.pending {
+	--status-color: var(--vscode-editorWarning-foreground, #d7a840);
+}
+
+.status-dot {
+	display: inline-block;
+	width: 7px;
+	height: 7px;
+	margin-right: 5px;
+	border-radius: 50%;
+	background: currentColor;
+	vertical-align: middle;
+}
+
+.repository-panel p {
+	margin: 0;
+	color: var(--vscode-descriptionForeground);
+}
+
+.repository-panel .clone-pending {
+	display: flex;
+	margin-top: 14px;
+}
+
+.clone-pending .repository-icon {
+	color: inherit;
+}
+
+.services-panel {
+	overflow: hidden;
+	border: 1px solid var(--vscode-contrastBorder, var(--vscode-widget-border, var(--vscode-panel-border)));
+	border-radius: 8px;
+	background: var(--vscode-editorWidget-background);
+}
+
+.services-header,
+.service-row {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px;
+	padding: 12px 14px;
+}
+
+.services-header {
+	background: var(--vscode-sideBarSectionHeader-background, var(--vscode-editorWidget-background));
+	cursor: pointer;
+	list-style: none;
+}
+
+.services-header::-webkit-details-marker {
+	display: none;
+}
+
+.services-header::after {
+	margin-left: auto;
+	color: var(--vscode-descriptionForeground);
+	content: '\203A';
+	font-size: 1.3em;
+	line-height: 1;
+}
+
+.services-panel[open] .services-header::after {
+	transform: rotate(90deg);
+}
+
+.services-header:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: -2px;
+}
+
+.services-header h2 {
+	margin: 0;
+	font-size: 1.1em;
+}
+
+.services-header h2 span {
+	color: var(--vscode-descriptionForeground);
+}
+
+.service-status {
+	padding: 3px 8px;
+	border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
+	border-radius: 999px;
+	color: var(--vscode-descriptionForeground);
+	font-size: 0.9em;
+	white-space: nowrap;
+}
+
+.service-status.running {
+	color: var(--vscode-gitDecoration-addedResourceForeground, #3fbf8b);
+}
+
+.service-status.needs-cloning {
+	color: var(--vscode-editorWarning-foreground, #d7a840);
+}
+
+.service-row .service-status::before {
+	display: inline-block;
+	width: 7px;
+	height: 7px;
+	margin-right: 6px;
+	border-radius: 50%;
+	background: currentColor;
+	content: '';
+	vertical-align: middle;
+}
+
+.service-list {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.service-row {
+	border-top: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
+}
+
+.service-row.host-app {
+	background: color-mix(in srgb, var(--vscode-textLink-foreground) 10%, var(--vscode-editorWidget-background));
+	box-shadow: inset 3px 0 var(--vscode-textLink-foreground);
+}
+
+.service-name {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.host-app .service-name {
+	font-weight: 600;
+}
+
+.service-actions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	margin-left: auto;
+}
+
+.all-actions {
+	padding: 10px 14px;
+}
+
+.service-button {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 5px;
+	padding: 6px 10px;
+	border: 1px solid transparent;
+	border-radius: 5px;
+	text-decoration: none;
+	white-space: nowrap;
+}
+
+.run-service {
+	background: #087652;
+	color: #fff;
+}
+
+.run-service:hover {
+	background: #096343;
+}
+
+.stop-service {
+	border-color: var(--vscode-errorForeground);
+	color: var(--vscode-errorForeground);
+}
+
+.stop-service:hover,
+.clone-service:hover {
 	background: var(--vscode-list-hoverBackground);
 }
 
-.actions a.pending-clone {
-	background: var(--vscode-button-background);
-	color: var(--vscode-button-foreground);
+.clone-service {
+	border-color: var(--vscode-textLink-foreground);
+	color: var(--vscode-textLink-foreground);
 }
 
-.actions a.pending-clone:hover {
-	background: var(--vscode-button-hoverBackground);
+.host-service {
+	border-color: var(--vscode-textLink-foreground);
+	color: var(--vscode-textLink-foreground);
 }
 
-.pending-count {
-	font-size: 0.9em;
+.host-service:hover {
+	background: var(--vscode-list-hoverBackground);
 }
 
-summary:focus-visible,
-.actions a:focus-visible {
-	outline: 1px solid var(--vscode-focusBorder);
-	outline-offset: -1px;
+.service-button.disabled {
+	border-color: var(--vscode-widget-border, var(--vscode-panel-border));
+	color: var(--vscode-disabledForeground);
 }
 
-.arrow {
+.service-terminal {
+	background: var(--vscode-button-secondaryBackground);
+	border-color: var(--vscode-contrastBorder, var(--vscode-button-border, transparent));
+	color: var(--vscode-button-secondaryForeground);
+}
+
+.service-terminal:hover {
+	background: var(--vscode-button-secondaryHoverBackground);
+}
+
+.terminal-icon {
 	flex: none;
+	width: 16px;
+	height: 16px;
+}
+
+.service-button:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: 2px;
+}
+
+.services-empty {
+	margin: 0;
+	padding: 12px 14px;
+	border-top: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
 	color: var(--vscode-descriptionForeground);
+}
+
+@media (forced-colors: active) {
+	.service-button {
+		border-color: ButtonText;
+		color: ButtonText;
+	}
+
+	.service-button.disabled {
+		border-color: GrayText;
+		color: GrayText;
+	}
 }
 
 .welcome {
@@ -188,15 +468,13 @@ summary:focus-visible,
 	background: var(--vscode-button-hoverBackground);
 }
 
-.secondary-button,
-.actions a.secondary-button {
+.secondary-button {
 	background: var(--vscode-button-secondaryBackground);
 	border: 1px solid var(--vscode-contrastBorder, var(--vscode-button-border, var(--vscode-button-secondaryForeground)));
 	color: var(--vscode-button-secondaryForeground);
 }
 
-.secondary-button:hover,
-.actions a.secondary-button:hover {
+.secondary-button:hover {
 	background: var(--vscode-button-secondaryHoverBackground);
 }
 

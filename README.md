@@ -4,7 +4,13 @@ lokalyft is a Visual Studio Code extension that provides enhanced local developm
 
 ## Activity Bar
 
-Open **Lokalyft** in the Activity Bar to access its actions in separate, collapsible **Setup Repositories**, **Run Apps**, and **Config** cards.
+Open **Lokalyft** in the Activity Bar to access **App Services**. Run or stop all configured apps, or control each app individually and open its terminal. Pending repositories offer a **Clone to Run** action that clones all pending repositories.
+
+Run All starts configured apps that are not already running; pending repositories must be cloned first. Running status follows the extension's app terminals. If shell integration is unavailable, the extension cannot detect when an app command exits.
+
+Select either repository panel heading to collapse or expand its list of cloned or pending repositories. The pending list also offers an action to clone all pending repositories.
+
+Use the gear menu in the Actions view title to add, find, or clone repositories, or open the configuration.
 
 When the shared configuration is empty, the sidebar shows a setup welcome screen. Add a repository, open the configuration, or skip to the Actions panel. The Actions panel appears automatically once a valid configuration is saved. Invalid configurations show an error and a link to open the configuration.
 
@@ -48,7 +54,7 @@ Run **Lokalyft: Open Configuration** from the Command Palette to open the shared
 }
 ```
 
-`repositoryDirectory` is empty until a repository root is selected. Run **Lokalyft: Clone and Set Up Repositories** from the Command Palette and select the parent folder where pending repositories should be cloned. The Clone action is highlighted while repositories are pending. The command clones only entries marked `pendingDiscovery: true`, using the default branch, and saves discovered details before installing. Existing configured repositories are not cloned. The selected path is saved as `repositoryDirectory` if no shared root is already configured; each cloned repository also receives its own folder path. The command works without an open workspace.
+`repositoryDirectory` is empty until a repository root is selected. Run **Lokalyft: Clone and Set Up Repositories** from the Command Palette and select the parent folder where pending repositories should be cloned. A Clone link with the pending count appears in the Actions view while repositories are pending. The command clones only entries marked `pendingDiscovery: true`, using the default branch, and saves discovered details before installing. Existing configured repositories are not cloned. The selected path is saved as `repositoryDirectory` if no shared root is already configured; each cloned repository also receives its own folder path. The command works without an open workspace.
 
 The configuration is shared across workspaces on the extension host and is not overwritten by extension updates. Existing shared configurations must be updated manually: move each repository's `runCommand` into an entry in its `apps` array. Existing workspace `.lokalyft.config.json` files are not used; copy their contents into the shared configuration if needed. If a workspace is open, it must be trusted before running setup.
 
@@ -64,7 +70,7 @@ Run **Lokalyft: Run Apps** from the Command Palette. Lokalyft uses each reposito
 
 To pass arguments to an app's script, use a separate array, for example `"runCommand": "dev", "runArgs": ["--port", "5001"]`. Arguments must be nonempty and contain only letters, numbers, underscores, dots, forward slashes, colons, equals signs or hyphens. Lokalyft inserts npm's `--` separator automatically; do not include it in `runArgs`.
 
-Set `hostApp` to the case-sensitive `repository/app` name of the app to open. Existing shared configurations must add this key to enable automatic browser launch; if omitted, apps still run but the browser does not open automatically. Lokalyft tracks loopback URLs (`localhost`, `127.x.x.x`, or `[::1]`) printed on a `Local:` startup line, as used by Vite and Next.js. Other URLs, including asset downloads, are ignored. Once all apps print their URLs, Lokalyft opens the host's URL directly in the browser.
+Select **Make Host** next to any configured app in the Actions view to choose which app's URL opens automatically. The selection is saved as `hostApp` in the shared configuration; the current host's row is highlighted. Select **Remove Host** to clear the selection. Existing shared configurations can also set `hostApp` to the case-sensitive `repository/app` name. Without a host app, apps still run but the browser does not open automatically. Lokalyft tracks loopback URLs (`localhost`, `127.x.x.x`, or `[::1]`) printed on a `Local:` startup line, as used by Vite and Next.js. Other URLs, including asset downloads, are ignored. Once all apps print their URLs, Lokalyft opens the host's URL directly in the browser.
 
 URL detection requires VS Code terminal shell integration and a supported shell. If shell integration is unavailable, an app exits, the host is not configured, or a URL is not detected within 60 seconds, the apps can still be started but the browser will not open automatically.
 

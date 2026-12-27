@@ -1,5 +1,5 @@
 import * as assert from 'node:assert/strict';
-import { AppUrlParser, BrowserLaunch } from '../appUrls';
+import { AppUrlParser, browserLaunchNames, BrowserLaunch } from '../appUrls';
 import { parseConfig } from '../repositories';
 
 suite('App URL tracking', () => {
@@ -37,6 +37,27 @@ suite('App URL tracking', () => {
 		launch.update('repo/app', 'http://localhost:9999/');
 		assert.equal(opened.length, 1);
 		assert.equal(opened[0], host);
+	});
+
+	test('opens the browser when only the selected host app is started', async () => {
+		const names = browserLaunchNames(['project/web', 'project/api'], 'project/web', 'project/web');
+		assert.ok(names);
+		assert.deepEqual(names, ['project/web']);
+		assert.equal(browserLaunchNames(['project/web', 'project/api'], 'project/web', 'project/api'), undefined);
+		assert.deepEqual(browserLaunchNames(['project/web', 'project/api'], 'project/web', undefined), ['project/web', 'project/api']);
+
+		const opened: string[] = [];
+		const finished = new Promise<void>((resolve, reject) => {
+			const launch = new BrowserLaunch(
+				names,
+				'project/web',
+				async url => { opened.push(url); return true; },
+				error => { if (error) { reject(error); } else { resolve(); } }
+			);
+			launch.update('project/web', 'http://localhost:5173/');
+		});
+		await finished;
+		assert.deepEqual(opened, ['http://localhost:5173/']);
 	});
 
 	test('does not open after cancellation', async () => {

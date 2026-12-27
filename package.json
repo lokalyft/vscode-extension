@@ -33,21 +33,42 @@
         {
           "id": "lokalyft.actions",
           "name": "Actions",
-          "type": "webview"
+          "type": "webview",
+          "icon": "resources/lokalyft.svg"
         }
       ]
     },
+    "submenus": [
+      {
+        "id": "lokalyft.setupAndConfig",
+        "label": "Setup and Configuration",
+        "icon": "$(gear)"
+      }
+    ],
     "menus": {
       "view/title": [
         {
-          "command": "lokalyft.runApps",
+          "submenu": "lokalyft.setupAndConfig",
           "when": "view == lokalyft.actions",
           "group": "navigation"
+        }
+      ],
+      "lokalyft.setupAndConfig": [
+        {
+          "command": "lokalyft.addRepository",
+          "group": "1_setup@1"
         },
         {
-          "command": "lokalyft.stopApps",
-          "when": "view == lokalyft.actions",
-          "group": "navigation"
+          "command": "lokalyft.findRepositories",
+          "group": "1_setup@2"
+        },
+        {
+          "command": "lokalyft.setupRepositories",
+          "group": "1_setup@3"
+        },
+        {
+          "command": "lokalyft.openConfiguration",
+          "group": "2_config@1"
         }
       ]
     },
@@ -62,7 +83,8 @@
       },
       {
         "command": "lokalyft.openConfiguration",
-        "title": "Lokalyft: Open Configuration"
+        "title": "Lokalyft: Open Configuration",
+        "icon": "$(gear)"
       },
       {
         "command": "lokalyft.setupRepositories",
@@ -77,6 +99,10 @@
         "command": "lokalyft.stopApps",
         "title": "Lokalyft: Stop Apps",
         "icon": "$(stop-circle)"
+      },
+      {
+        "command": "lokalyft.setHostApp",
+        "title": "Lokalyft: Set Host App"
       }
     ]
   },

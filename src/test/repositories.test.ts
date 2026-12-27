@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promis
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { discoverRepository, findRepositories, withFoundRepositories } from '../findRepositories';
-import { parseConfig, pendingRepositories, Repository, runApps, setupRepositories, withAddedRepository, withClonedRepository, withRepositoryDirectory } from '../repositories';
+import { parseConfig, pendingRepositories, Repository, runApps, setupRepositories, withAddedRepository, withClonedRepository, withHostApp, withRepositoryDirectory } from '../repositories';
 
 suite('Repository setup', () => {
 	let temp: string;
@@ -190,6 +190,29 @@ suite('Repository setup', () => {
 		for (const hostApp of ['', 'backend', 'backend/missing', 'BACKEND/api', 'backend/API', 'backend/api/extra', null, 2]) {
 			assert.throws(() => parseConfig(JSON.stringify({ repositories, hostApp })), /hostApp must match/);
 		}
+	});
+
+	test('changes the host app without dropping other configuration values', () => {
+		const contents = JSON.stringify({
+			customValue: 'retained',
+			hostApp: 'frontend/web',
+			repositories: [
+				{ name: 'frontend', mainBranch: 'main', url: 'source', packageManager: 'npm', apps: [{ name: 'web', directory: '.' }] },
+				{ name: 'backend', mainBranch: 'main', url: 'source', packageManager: 'pnpm', apps: [{ name: 'api', directory: '.' }] },
+				{ name: 'pending', url: 'source', pendingDiscovery: true, apps: [{ name: 'worker', directory: '.' }] }
+			]
+		});
+		const updated = JSON.parse(withHostApp(contents, 'backend/api'));
+		assert.equal(updated.hostApp, 'backend/api');
+		assert.equal(updated.customValue, 'retained');
+		assert.equal(parseConfig(withHostApp(contents, 'backend/api')).hostApp, 'backend/api');
+		const cleared = JSON.parse(withHostApp(contents, undefined));
+		assert.ok(!('hostApp' in cleared));
+		assert.equal(cleared.customValue, 'retained');
+		assert.deepEqual(cleared.repositories, JSON.parse(contents).repositories);
+		assert.equal(parseConfig(JSON.stringify(cleared)).hostApp, undefined);
+		assert.throws(() => withHostApp(contents, 'pending/worker'), /not found or pending cloning/);
+		assert.throws(() => withHostApp(contents, 'missing/app'), /not found or pending cloning/);
 	});
 
 	test('validates configured run script names', () => {

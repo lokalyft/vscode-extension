@@ -24,6 +24,16 @@ export class AppUrlParser {
 	}
 }
 
+export function browserLaunchNames(names: string[], host: string | undefined, selectedApp: string | undefined): string[] | undefined {
+	if (!host || !names.includes(host)) {
+		return undefined;
+	}
+	if (selectedApp) {
+		return selectedApp === host ? [host] : undefined;
+	}
+	return names;
+}
+
 export class BrowserLaunch {
 	private readonly urls = new Map<string, string>();
 	private active = true;
