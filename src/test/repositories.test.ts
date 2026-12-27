@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promis
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { discoverRepository, findRepositories, withFoundRepositories } from '../findRepositories';
-import { parseConfig, pendingRepositories, Repository, runApps, setupRepositories, withAddedRepository, withClonedRepository, withHostApp, withRepositoryDirectory } from '../repositories';
+import { additionalScripts, parseConfig, pendingRepositories, Repository, runApps, scriptArgs, setupRepositories, validateAppRunCommand, withAddedRepository, withAppRunSettings, withClonedRepository, withHostApp, withRepositoryDirectory } from '../repositories';
 
 suite('Repository setup', () => {
 	let temp: string;
@@ -47,11 +47,90 @@ suite('Repository setup', () => {
 			customValue: 'retained',
 			repositories: [{ name: 'app', mainBranch: 'main', url: 'https://example.com/app.git', packageManager: 'npm', apps: [] }]
 		});
+			const updated = JSON.parse(withRepositoryDirectory(config, temp));
+			assert.equal(updated.repositoryDirectory, temp);
+			assert.equal(updated.customValue, 'retained');
+		});
 
-		const updated = JSON.parse(withRepositoryDirectory(config, temp));
-		assert.equal(updated.repositoryDirectory, temp);
-		assert.equal(updated.customValue, 'retained');
-	});
+		test('updates only the selected app run settings and validates them', () => {
+			const config = {
+				custom: true, hostApp: 'repo/web', repositories: [{
+					name: 'repo', mainBranch: 'main', url: 'source', packageManager: 'npm', custom: 1,
+					apps: [
+						{ name: 'web', directory: '.', custom: 'kept', runCommand: 'dev', runArgs: ['--port', '3000'] },
+						{ name: 'api', directory: 'api', runCommand: 'start' }
+					]
+				}]
+			};
+			const contents = JSON.stringify(config);
+			const updated = JSON.parse(withAppRunSettings(contents, 'repo/web', 'serve', ['--port', '5001']));
+			assert.deepEqual(updated, {
+				...config, repositories: [{
+					...config.repositories[0], apps: [
+						{ ...config.repositories[0].apps[0], runCommand: 'serve', runArgs: ['--port', '5001'] },
+						config.repositories[0].apps[1]
+					]
+				}]
+			});
+			assert.deepEqual(parseConfig(withAppRunSettings(contents, 'repo/web', 'dev', [])).repositories[0].apps[0].runArgs, []);
+			assert.throws(() => withAppRunSettings(contents, 'repo/missing', 'dev', []), /App not found/);
+			assert.throws(() => withAppRunSettings(contents, 'repo/web', 'dev;exit', []), /runCommand/);
+			assert.throws(() => withAppRunSettings(contents, 'repo/web', 'dev', ['--']), /runArgs/);
+			const additional = { command: 'watch:css', args: ['--port', '5002'], mode: 'concurrent' as const };
+			const scripts = [
+				{ command: additional.command, args: additional.args, mode: 'concurrent' as const },
+				{ command: 'watch:js', args: [], mode: 'parallel-sequential' as const },
+				{ command: 'build', args: [], mode: 'parallel-sequential' as const }
+			];
+			const saved = withAppRunSettings(contents, 'repo/web', 'dev', [], { scripts });
+			assert.deepEqual(parseConfig(saved).repositories[0].apps[0].additionalCommands, scripts);
+			assert.equal(parseConfig(saved).repositories[0].apps[0].additionalMode, undefined);
+			assert.equal(parseConfig(withAppRunSettings(saved, 'repo/web', 'dev', [])).repositories[0].apps[0].additionalCommands, undefined);
+			assert.throws(() => withAppRunSettings(contents, 'repo/web', 'dev', [], { scripts: [...scripts, { command: 'dev;exit', args: [], mode: 'parallel-sequential' }] }), /additionalCommands/);
+			assert.throws(() => withAppRunSettings(contents, 'repo/web', 'dev', [], { scripts: [{ command: 'dev', args: ['--'], mode: 'parallel-sequential' }] }), /additionalCommands/);
+			const legacy = JSON.stringify({ ...config, repositories: [{
+				...config.repositories[0], apps: [{ name: 'web', directory: '.', additionalCommand: additional }]
+			}] });
+			assert.deepEqual(parseConfig(legacy).repositories[0].apps[0].additionalCommand, additional);
+			const migrated = withAppRunSettings(legacy, 'repo/web', 'dev', [], { scripts });
+			assert.ok(!('additionalCommand' in JSON.parse(migrated).repositories[0].apps[0]));
+			assert.ok(!('additionalCommand' in JSON.parse(withAppRunSettings(legacy, 'repo/web', 'dev', [])).repositories[0].apps[0]));
+			assert.throws(() => parseConfig(JSON.stringify({ repositories: [{
+				...config.repositories[0], apps: [{ name: 'web', directory: '.', additionalCommands: scripts, additionalMode: 'parallel' }]
+			}] })), /additionalMode/);
+			assert.throws(() => parseConfig(JSON.stringify({ repositories: [{
+				...config.repositories[0], apps: [{ name: 'web', directory: '.', additionalCommands: [{ ...scripts[0], mode: 'parallel' }] }]
+			}] })), /mode must be sequential, concurrent or parallel-sequential/);
+			assert.throws(() => parseConfig(JSON.stringify({ repositories: [{
+				...config.repositories[0], apps: [{ name: 'web', directory: '.', additionalCommand: additional, additionalCommands: scripts, additionalMode: 'concurrent' }]
+			}] })), /both/);
+			assert.throws(() => parseConfig(JSON.stringify({ repositories: [{
+				...config.repositories[0], apps: [{ name: 'web', directory: '.', additionalCommand: { ...additional, mode: 'parallel' } }]
+			}] })), /additionalCommand mode/);
+			assert.throws(() => parseConfig(JSON.stringify({ repositories: [{
+				...config.repositories[0], apps: [{ name: 'web', directory: '.', additionalCommand: { command: 'dev' } }]
+			}] })), /additionalCommand/);
+			const oldGroupedConfig = JSON.stringify({ ...config, repositories: [{
+				...config.repositories[0], apps: [{
+					name: 'web', directory: '.', additionalMode: 'concurrent',
+					additionalCommands: [{ command: 'watch:css', args: [] }, { command: 'watch:js', args: [] }]
+				}]
+			}] });
+			assert.deepEqual(parseConfig(oldGroupedConfig).repositories[0].apps[0].additionalCommands?.map(script => script.mode),
+				['concurrent', 'concurrent']);
+			assert.deepEqual(additionalScripts({ name: 'web', directory: '.', additionalCommand: { ...additional, mode: 'sequential' } })?.scripts[0].mode, 'parallel-sequential');
+			assert.deepEqual(additionalScripts({ name: 'web', directory: '.', additionalCommands: [
+				{ command: 'a', args: [], mode: 'sequential' }, { command: 'b', args: [] }, { command: 'c', args: [], mode: 'concurrent' }
+			], additionalMode: 'sequential' })?.scripts.map(script => script.mode), ['parallel-sequential', 'parallel-sequential', 'concurrent']);
+			const oldSequentialConfig = JSON.stringify({ ...config, repositories: [{
+				...config.repositories[0], apps: [{ name: 'web', directory: '.', additionalMode: 'sequential',
+					additionalCommands: [{ command: 'a', args: [], mode: 'sequential' }, { command: 'b', args: [] }] }]
+			}] });
+			assert.deepEqual(parseConfig(oldSequentialConfig).repositories[0].apps[0].additionalCommands?.map(script => script.mode),
+				['parallel-sequential', 'parallel-sequential']);
+			assert.deepEqual(scriptArgs('npm', additional.command, additional.args), ['run', 'watch:css', '--', '--port', '5002']);
+			assert.deepEqual(scriptArgs('pnpm', additional.command, additional.args), ['run', 'watch:css', '--port', '5002']);
+		});
 
 	test('adds a repository to empty or existing configuration without losing other fields', () => {
 		const repo: Repository = { name: 'app', mainBranch: 'main', url: 'https://example.com/app.git', packageManager: 'npm', apps: [] };
@@ -389,6 +468,26 @@ suite('Repository setup', () => {
 			commands.push(`${command} ${args.join(' ')} in ${path.basename(cwd)}`);
 		});
 		assert.deepEqual(commands, ['pnpm run dev in first', 'npm run dev in second']);
+	});
+
+	test('validates a script against the selected app manifest before saving', async () => {
+		const repo = path.join(temp, 'custom');
+		const app = path.join(repo, 'apps', 'web');
+		await mkdir(app, { recursive: true });
+		await writeFile(path.join(repo, 'package.json'), JSON.stringify({ scripts: { root: 'run' } }));
+		await writeFile(path.join(app, 'package.json'), JSON.stringify({ scripts: { dev: 'run', 'start:local': 'run' } }));
+		const contents = JSON.stringify({ repositoryDirectory: temp, repositories: [{
+			name: 'repo', directory: repo, mainBranch: 'main', url: 'source', packageManager: 'npm',
+			apps: [{ name: 'web', directory: 'apps/web' }]
+		}] });
+		await validateAppRunCommand(contents, 'repo/web', 'start:local');
+		await assert.rejects(validateAppRunCommand(contents, 'repo/web', 'root'), /Script "root" was not found/);
+		await assert.rejects(validateAppRunCommand(contents, 'repo/web', 'toString'), /was not found/);
+		await assert.rejects(validateAppRunCommand(contents, 'repo/missing', 'dev'), /App not found/);
+		await writeFile(path.join(app, 'package.json'), '{');
+		await assert.rejects(validateAppRunCommand(contents, 'repo/web', 'dev'), /Invalid package.json/);
+		await rm(path.join(app, 'package.json'));
+		await assert.rejects(validateAppRunCommand(contents, 'repo/web', 'dev'), /Could not read/);
 	});
 
 	test('runs each configured script while defaulting omitted scripts to dev', async () => {

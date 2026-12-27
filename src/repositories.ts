@@ -1,11 +1,55 @@
-import { lstat, realpath, stat } from 'node:fs/promises';
+import { lstat, readFile, realpath, stat } from 'node:fs/promises';
 import * as path from 'node:path';
+
+type ScriptRunMode = 'concurrent' | 'parallel-sequential';
+type LegacyScriptRunMode = 'sequential' | 'concurrent';
+type AdditionalScript = { command: string; args: string[]; mode?: ScriptRunMode | 'sequential' };
+
+export interface AdditionalScripts {
+	scripts: { command: string; args: string[]; mode: ScriptRunMode }[];
+}
 
 export interface App {
 	name: string;
 	directory: string;
 	runCommand?: string;
 	runArgs?: string[];
+	additionalCommand?: {
+		command: string;
+		args: string[];
+		mode: LegacyScriptRunMode;
+	};
+	additionalCommands?: AdditionalScript[];
+	additionalMode?: LegacyScriptRunMode;
+}
+
+export function additionalScripts(app: App): AdditionalScripts | undefined {
+	if (app.additionalCommands) {
+		return {
+			scripts: app.additionalCommands.map(script => ({
+				...script,
+				mode: (script.mode ?? app.additionalMode) === 'concurrent' ? 'concurrent' : 'parallel-sequential'
+			}))
+		};
+	}
+	if (app.additionalCommand) {
+		const { command, args, mode } = app.additionalCommand;
+		return { scripts: [{ command, args, mode: mode === 'concurrent' ? 'concurrent' : 'parallel-sequential' }] };
+	}
+	return undefined;
+}
+
+function validateScript(command: unknown, label: string): asserts command is string {
+	if (typeof command !== 'string' || !/^[a-zA-Z0-9_][a-zA-Z0-9_.:-]*$/.test(command)) {
+		throw new Error(`${label} must be a script name using letters, numbers, underscores, dots, colons or hyphens. Put script arguments in a separate array.`);
+	}
+}
+
+function validateScriptArgs(args: unknown, label: string): asserts args is string[] {
+	if (!Array.isArray(args) || !args.every((arg: unknown) =>
+		typeof arg === 'string' && arg !== '--' && /^[a-zA-Z0-9_./:=-]+$/.test(arg))) {
+		throw new Error(`${label} must be an array of nonempty arguments using letters, numbers, underscores, dots, slashes, colons, equals or hyphens; omit the -- separator.`);
+	}
 }
 
 interface RepositoryBase {
@@ -116,20 +160,62 @@ export function parseConfig(contents: string): LokalyftConfig {
 			}
 			let runCommand: string | undefined;
 			if ('runCommand' in app) {
-				if (typeof app.runCommand !== 'string' || !/^[a-zA-Z0-9_][a-zA-Z0-9_.:-]*$/.test(app.runCommand)) {
-					throw new Error(`${appLabel} runCommand must be a script name using letters, numbers, underscores, dots, colons or hyphens. Put script arguments in runArgs.`);
-				}
+				validateScript(app.runCommand, `${appLabel} runCommand`);
 				runCommand = app.runCommand;
 			}
 			let runArgs: string[] | undefined;
 			if ('runArgs' in app) {
-				if (!Array.isArray(app.runArgs) || !app.runArgs.every((arg: unknown) =>
-					typeof arg === 'string' && arg !== '--' && /^[a-zA-Z0-9_./:=-]+$/.test(arg))) {
-					throw new Error(`${appLabel} runArgs must be an array of nonempty arguments using letters, numbers, underscores, dots, slashes, colons, equals or hyphens; omit the -- separator.`);
-				}
+				validateScriptArgs(app.runArgs, `${appLabel} runArgs`);
 				runArgs = app.runArgs;
 			}
-			return { name: app.name, directory: app.directory, ...(runCommand ? { runCommand } : {}), ...(runArgs ? { runArgs } : {}) };
+			let additionalCommand: App['additionalCommand'];
+			if ('additionalCommand' in app) {
+				const additional = app.additionalCommand;
+				if (typeof additional !== 'object' || additional === null || Array.isArray(additional) ||
+					!('command' in additional) || !('args' in additional) || !('mode' in additional)) {
+					throw new Error(`${appLabel} additionalCommand must contain command, args and mode.`);
+				}
+				validateScript(additional.command, `${appLabel} additionalCommand command`);
+				validateScriptArgs(additional.args, `${appLabel} additionalCommand args`);
+				if (additional.mode !== 'sequential' && additional.mode !== 'concurrent') {
+					throw new Error(`${appLabel} additionalCommand mode must be sequential or concurrent.`);
+				}
+				additionalCommand = { command: additional.command, args: additional.args, mode: additional.mode };
+			}
+			let extra: AdditionalScripts | undefined;
+			if ('additionalCommands' in app || 'additionalMode' in app) {
+				if (additionalCommand) {
+					throw new Error(`${appLabel} cannot contain both additionalCommand and additionalCommands.`);
+				}
+				if (!('additionalCommands' in app) || !Array.isArray(app.additionalCommands) ||
+					('additionalMode' in app && app.additionalMode !== 'sequential' && app.additionalMode !== 'concurrent')) {
+					throw new Error(`${appLabel} additionalCommands must be an array, with an optional additionalMode of sequential or concurrent.`);
+				}
+				const legacyMode = 'additionalMode' in app ? app.additionalMode : undefined;
+				const scripts = app.additionalCommands.map((script: unknown, index: number) => {
+					const scriptLabel = `${appLabel} additionalCommands ${index + 1}`;
+					if (typeof script !== 'object' || script === null || Array.isArray(script) ||
+						!('command' in script) || !('args' in script)) {
+						throw new Error(`${scriptLabel} must contain command and args.`);
+					}
+					validateScript(script.command, `${scriptLabel} command`);
+					validateScriptArgs(script.args, `${scriptLabel} args`);
+					const scriptMode: unknown = 'mode' in script ? script.mode : undefined;
+					if (scriptMode !== undefined && scriptMode !== 'sequential' && scriptMode !== 'concurrent' && scriptMode !== 'parallel-sequential') {
+						throw new Error(`${scriptLabel} mode must be sequential, concurrent or parallel-sequential.`);
+					}
+					const mode: ScriptRunMode = (scriptMode ?? legacyMode) === 'concurrent' ? 'concurrent' : 'parallel-sequential';
+					return {
+						command: script.command,
+						args: script.args,
+						mode
+					};
+				});
+				extra = { scripts };
+			}
+			return { name: app.name, directory: app.directory, ...(runCommand ? { runCommand } : {}), ...(runArgs ? { runArgs } : {}),
+				...(additionalCommand ? { additionalCommand } : {}),
+				...(extra ? { additionalCommands: extra.scripts } : {}) };
 		});
 		const directory = 'directory' in item ? parseDirectory(item.directory, `${label} directory`) : undefined;
 		const common = {
@@ -218,6 +304,37 @@ export function withHostApp(contents: string, hostApp: string | undefined): stri
 		throw new Error('.lokalyft.config.json must contain a configuration object.');
 	}
 	const updated = JSON.stringify({ ...parsed, hostApp }, null, 2);
+	parseConfig(updated);
+	return `${updated}\n`;
+}
+
+export function withAppRunSettings(contents: string, name: string, runCommand: string, runArgs: string[], extra?: AdditionalScripts): string {
+	parseConfig(contents);
+	const config: unknown = JSON.parse(contents);
+	if (typeof config !== 'object' || config === null || Array.isArray(config) ||
+		!('repositories' in config) || !Array.isArray(config.repositories)) {
+		throw new Error('.lokalyft.config.json must contain a repositories array.');
+	}
+	let found = false;
+	const repositories = config.repositories.map((repository: unknown) => {
+		if (typeof repository !== 'object' || repository === null || !('name' in repository) ||
+			!('apps' in repository) || !Array.isArray(repository.apps)) {
+			return repository;
+		}
+		const apps = repository.apps.map((app: unknown) => {
+			if (typeof app === 'object' && app !== null && 'name' in app && `${repository.name}/${app.name}` === name) {
+				found = true;
+				return { ...app, runCommand, runArgs, additionalCommand: undefined, additionalMode: undefined,
+					additionalCommands: extra?.scripts };
+			}
+			return app;
+		});
+		return { ...repository, apps };
+	});
+	if (!found) {
+		throw new Error(`App not found in configuration: ${name}.`);
+	}
+	const updated = JSON.stringify({ ...config, repositories }, null, 2);
 	parseConfig(updated);
 	return `${updated}\n`;
 }
@@ -315,6 +432,7 @@ export async function runApps(repositories: Repository[], destination: string | 
 		if (!repository.apps.length) {
 			continue;
 		}
+
 		if (repository.pendingDiscovery) {
 			throw new Error(`Repository ${repository.name} must be discovered before running its apps.`);
 		}
@@ -358,13 +476,40 @@ export async function runApps(repositories: Repository[], destination: string | 
 	}
 
 	for (const { repository, app, cwd } of commands) {
-		const args = ['run', app.runCommand ?? 'dev'];
-		if (app.runArgs?.length) {
-			if (repository.packageManager === 'npm') {
-				args.push('--');
-			}
-			args.push(...app.runArgs);
-		}
+		const args = scriptArgs(repository.packageManager, app.runCommand ?? 'dev', app.runArgs ?? []);
 		await run(repository.packageManager, args, cwd, repository, app);
 	}
+}
+
+export function scriptArgs(packageManager: ConfiguredRepository['packageManager'], command: string, args: string[]): string[] {
+	return ['run', command, ...(args.length && packageManager === 'npm' ? ['--'] : []), ...args];
+}
+
+export async function validateAppRunCommand(contents: string, name: string, runCommand: string): Promise<void> {
+	const config = parseConfig(contents);
+	const repository = config.repositories.find(item => item.apps.some(app => `${item.name}/${app.name}` === name));
+	const app = repository?.apps.find(item => `${repository.name}/${item.name}` === name);
+	if (!repository || !app) {
+		throw new Error(`App not found in configuration: ${name}.`);
+	}
+	await runApps([{ ...repository, apps: [app] }], config.repositoryDirectory, async (_command, _args, cwd) => {
+		const manifestPath = path.join(cwd, 'package.json');
+		let contents: string;
+		try {
+			contents = await readFile(manifestPath, 'utf8');
+		} catch (error) {
+			throw new Error(`Could not read ${manifestPath}: ${error instanceof Error ? error.message : String(error)}`);
+		}
+		let manifest: unknown;
+		try {
+			manifest = JSON.parse(contents);
+		} catch (error) {
+			throw new Error(`Invalid package.json at ${manifestPath}: ${error instanceof Error ? error.message : String(error)}`);
+		}
+		if (typeof manifest !== 'object' || manifest === null || !('scripts' in manifest) ||
+			typeof manifest.scripts !== 'object' || manifest.scripts === null || Array.isArray(manifest.scripts) ||
+			typeof Object.getOwnPropertyDescriptor(manifest.scripts, runCommand)?.value !== 'string') {
+			throw new Error(`Script "${runCommand}" was not found in ${manifestPath}.`);
+		}
+	});
 }

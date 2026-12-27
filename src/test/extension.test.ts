@@ -1,9 +1,10 @@
 import * as assert from 'assert';
 import * as vscode from 'vscode';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { promptFoundRepositories, promptRepository, selectRepositoryFolder } from '../addRepository';
+import { promptAppRunSettings } from '../appRunSettings';
 import { configurationState, setupHtml, sidebarHtml } from '../sidebar';
 
 suite('Extension Test Suite', () => {
@@ -96,6 +97,9 @@ suite('Extension Test Suite', () => {
 		assert.match(html, /class="service-button service-terminal"[^>]*aria-label="Show terminal for ready\/web"[^>]*><svg class="terminal-icon"[^>]*aria-hidden="true">[\s\S]*?<\/svg><\/a>/);
 		assert.ok(!html.includes('command:lokalyft.showAppTerminal?%5B%22ready%2Fapi%22%5D'));
 		assert.ok(html.includes('command:lokalyft.runApp?%5B%22ready%2Fapi%22%5D'));
+		assert.ok(html.includes('command:lokalyft.editAppRunSettings?%5B%22ready%2Fweb%22%5D'));
+		assert.ok(html.includes('command:lokalyft.editAppRunSettings?%5B%22ready%2Fapi%22%5D'));
+		assert.ok(!html.includes('command:lokalyft.editAppRunSettings?%5B%22pending%22%5D'));
 		assert.ok(html.includes('command:lokalyft.setHostApp?%5B%22ready%2Fapi%22%5D'));
 		assert.ok(html.includes('aria-label="Make ready/web the host app"'));
 		const hostHtml = sidebarHtml('style', 'source', state.clonedRepositories, state.pendingRepositories, state.repositories, new Set(['ready/web']), 'ready/web');
@@ -106,6 +110,122 @@ suite('Extension Test Suite', () => {
 		assert.ok(!html.includes('command:lokalyft.clearHostApp'));
 		assert.ok(html.includes('Needs cloning'));
 		assert.ok(html.includes('Clone to Run'));
+	});
+
+	test('edits both app run settings together, validates them, and supports cancellation', async () => {
+		const app = { name: 'web', directory: '.', runArgs: ['--port', '3000'] };
+		const contents = JSON.stringify({ repositories: [
+			{ name: 'ready', mainBranch: 'main', url: 'source', packageManager: 'npm', apps: [app] }
+		] });
+		const makePanel = () => {
+			let receive: (message: unknown) => void = () => { throw new Error('No message listener'); };
+			let onDispose: () => void = () => { throw new Error('No dispose listener'); };
+			const errors: unknown[] = [];
+			const panel = {
+				webview: {
+					html: '',
+					onDidReceiveMessage: (listener: (message: unknown) => void) => {
+						receive = listener;
+						return new vscode.Disposable(() => {});
+					},
+					postMessage: async (message: unknown) => { errors.push(message); return true; }
+				},
+				onDidDispose: (listener: () => void) => { onDispose = listener; return new vscode.Disposable(() => {}); },
+				dispose: () => onDispose()
+			};
+			return { panel, errors, send: (message: object) => {
+				const value = { additionalScripts: [], ...message } as { additionalScripts: { command: string; args: string; mode?: string }[] };
+				receive({
+					...value,
+					additionalScripts: value.additionalScripts.map(script => ({ ...script, mode: script.mode ?? 'parallel-sequential' }))
+				});
+			} };
+		};
+		const validate = async (commands: string[]) => {
+			for (const command of commands) {
+				if (command !== 'dev' && command !== 'start:dev') {
+					throw new Error(`Script "${command}" was not found.`);
+				}
+			}
+		};
+		const form = makePanel();
+		const result = promptAppRunSettings(contents, 'ready/web', app, validate, () => form.panel);
+		assert.match(form.panel.webview.html, /id="runCommand" value="dev"/);
+		assert.match(form.panel.webview.html, /id="runArgs" value="--port 3000"/);
+		await form.send({ type: 'save', runCommand: 'dev', runArgs: '--' });
+		assert.match(JSON.stringify(form.errors), /runArgs/);
+		await form.send({ type: 'save', runCommand: 'missing', runArgs: '' });
+		assert.match(JSON.stringify(form.errors), /Script.*missing.*not found/);
+		await form.send({ type: 'save', runCommand: 'dev', runArgs: '', additionalScripts: [
+			{ command: 'dev', args: '' }, { command: 'missing', args: '' }
+		] });
+		assert.match(JSON.stringify(form.errors), /Script.*missing.*not found/);
+		await form.send({ type: 'save', runCommand: 'dev', runArgs: '', additionalScripts: [{ command: '', args: '--port' }] });
+		assert.match(JSON.stringify(form.errors), /additionalCommands/);
+		await form.send({ type: 'save', runCommand: 'start:dev', runArgs: '  --port  5001  ',
+			additionalScripts: [
+				{ command: 'dev', args: '--port 5002', mode: 'concurrent' },
+				{ command: 'start:dev', args: '', mode: 'parallel-sequential' },
+				{ command: 'dev', args: '', mode: 'parallel-sequential' }
+			] });
+		assert.deepStrictEqual(await result, { runCommand: 'start:dev', runArgs: ['--port', '5001'],
+			additionalScripts: { scripts: [
+				{ command: 'dev', args: ['--port', '5002'], mode: 'concurrent' },
+				{ command: 'start:dev', args: [], mode: 'parallel-sequential' },
+				{ command: 'dev', args: [], mode: 'parallel-sequential' }
+			] } });
+		assert.match(form.panel.webview.html, /id="addScript"/);
+		assert.match(form.panel.webview.html, /class="remove-script"/);
+		assert.match(form.panel.webview.html, /class="additional-mode"/);
+		assert.match(form.panel.webview.html, /value="parallel-sequential"/);
+		assert.match(form.panel.webview.html, /Sequentially alongside the previous script/);
+		assert.doesNotMatch(form.panel.webview.html, /value="sequential"/);
+		const chainForm = makePanel();
+		const chainResult = promptAppRunSettings(contents, 'ready/web', {
+			...app, additionalCommands: [{ command: 'dev', args: [], mode: 'parallel-sequential' }]
+		}, validate, () => chainForm.panel);
+		assert.match(chainForm.panel.webview.html, /value="parallel-sequential" selected/);
+		chainForm.send({ type: 'cancel' });
+		await chainResult;
+		const legacyForm = makePanel();
+		const legacyApp = { ...app, additionalCommand: { command: 'start:dev', args: ['--port', '42'], mode: 'concurrent' as const } };
+		const legacyResult = promptAppRunSettings(contents, 'ready/web', legacyApp, validate, () => legacyForm.panel);
+		assert.match(legacyForm.panel.webview.html, /class="additional-command" value="start:dev"/);
+		assert.match(legacyForm.panel.webview.html, /class="additional-args" value="--port 42"/);
+		assert.match(legacyForm.panel.webview.html, /value="concurrent" selected/);
+		legacyForm.send({ type: 'cancel' });
+		await legacyResult;
+		const existing = makePanel();
+		const existingResult = promptAppRunSettings(contents, 'ready/web', {
+			...app, additionalCommands: [{ command: 'dev', args: [] }, { command: 'start:dev', args: ['--port', '42'] }],
+			additionalMode: 'sequential'
+		}, validate, () => existing.panel);
+		assert.match(existing.panel.webview.html, /class="additional-command" value="dev"[\s\S]*class="additional-command" value="start:dev"/);
+		assert.match(existing.panel.webview.html, /value="parallel-sequential" selected/);
+		await existing.send({ type: 'save', runCommand: 'dev', runArgs: '', additionalScripts: [{ command: 'start:dev', args: '--port 42' }] });
+		assert.deepStrictEqual(await existingResult, { runCommand: 'dev', runArgs: [], additionalScripts: {
+			scripts: [{ command: 'start:dev', args: ['--port', '42'], mode: 'parallel-sequential' }]
+		} });
+		const empty = makePanel();
+		const emptyResult = promptAppRunSettings(contents, 'ready/web', app, validate, () => empty.panel);
+		empty.send({ type: 'save', runCommand: 'dev', runArgs: '' });
+		assert.deepStrictEqual(await emptyResult, { runCommand: 'dev', runArgs: [] });
+		for (const close of [false, true]) {
+			const cancelled = makePanel();
+			const cancelledResult = promptAppRunSettings(contents, 'ready/web', app, validate, () => cancelled.panel);
+			if (close) { cancelled.panel.dispose(); } else { cancelled.send({ type: 'cancel' }); }
+			assert.strictEqual(await cancelledResult, undefined);
+		}
+		let finishValidation: (() => void) | undefined;
+		const pending = makePanel();
+		const pendingResult = promptAppRunSettings(contents, 'ready/web', app, () => new Promise(resolve => {
+			finishValidation = resolve;
+		}), () => pending.panel);
+		const saving = pending.send({ type: 'save', runCommand: 'dev', runArgs: '' });
+		pending.panel.dispose();
+		finishValidation?.();
+		await saving;
+		assert.strictEqual(await pendingResult, undefined);
 	});
 
 	test('setup screen provides configuration and skip actions and escapes errors', () => {
@@ -236,6 +356,214 @@ suite('Extension Test Suite', () => {
 	test('Sample test', () => {
 		assert.strictEqual(-1, [1, 2, 3].indexOf(5));
 		assert.strictEqual(-1, [1, 2, 3].indexOf(0));
+	});
+
+	test('runs multiple additional scripts sequentially or concurrently and stops all terminals', async function () {
+		this.timeout(60000);
+		const temp = await mkdtemp(path.join(os.tmpdir(), 'lokalyft-extra-test-'));
+		await vscode.commands.executeCommand('lokalyft.openConfiguration');
+		const config = vscode.window.activeTextEditor?.document.uri;
+		assert.ok(config);
+		const originalConfig = await vscode.workspace.fs.readFile(config);
+		const executionStarts: string[] = [];
+		const startListener = vscode.window.onDidStartTerminalShellExecution(event => {
+			if (event.terminal.name.startsWith('Lokalyft: repo/web')) {
+				executionStarts.push(event.terminal.name);
+			}
+		});
+		const waitFor = async (file: string) => {
+			const deadline = Date.now() + 12000;
+			while (Date.now() < deadline) {
+				try {
+					return await readFile(path.join(temp, file), 'utf8');
+				} catch (error) {
+					if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) { throw error; }
+				}
+				await new Promise(resolve => setTimeout(resolve, 100));
+			}
+			throw new Error(`Timed out waiting for ${file}`);
+		};
+		try {
+			await writeFile(path.join(temp, 'package.json'), JSON.stringify({ scripts: {
+				first: 'node first.js', fail: 'node fail.js', extra: 'node extra.js', extra2: 'node extra2.js', after: 'node after.js',
+				worker: 'node worker.js'
+			} }));
+			await writeFile(path.join(temp, 'first.js'),
+				"const fs = require('fs'); fs.writeFileSync('started', 'yes'); const wait = () => fs.existsSync('continue') ? fs.writeFileSync('first', 'done') : setTimeout(wait, 50); wait();");
+			await writeFile(path.join(temp, 'fail.js'), "require('fs').writeFileSync('failed', 'done'); process.exit(1)");
+			await writeFile(path.join(temp, 'extra.js'),
+				"require('fs').writeFileSync('extra', JSON.stringify({ first: require('fs').existsSync('first'), args: process.argv.slice(2) }))");
+			await writeFile(path.join(temp, 'extra2.js'),
+				"require('fs').writeFileSync('extra2', JSON.stringify({ first: require('fs').existsSync('first'), extra: require('fs').existsSync('extra') }))");
+			await writeFile(path.join(temp, 'after.js'), "require('fs').writeFileSync('after', 'done')");
+			await writeFile(path.join(temp, 'worker.js'),
+				"const fs = require('fs'); fs.writeFileSync('worker-started', 'yes'); const wait = () => fs.existsSync('worker-continue') ? fs.writeFileSync('worker-done', 'yes') : setTimeout(wait, 50); wait();");
+			const configure = async (command: string, mode: 'sequential' | 'concurrent', failing = false, legacy = false) => {
+				await vscode.workspace.fs.writeFile(config, Buffer.from(JSON.stringify({ repositories: [{
+					name: 'repo', directory: temp, mainBranch: 'main', url: 'source', packageManager: 'npm',
+					apps: [{ name: 'web', directory: '.', runCommand: command, ...(legacy
+						? { additionalCommand: { command: 'extra', args: ['--port', '5002'], mode } }
+						: { additionalMode: mode, additionalCommands: [
+							{ command: 'extra', args: ['--port', '5002'] },
+							...(failing ? [{ command: 'fail', args: [] }] : []),
+							{ command: 'extra2', args: [] }
+						] }) }]
+				}] })));
+			};
+			await configure('first', 'sequential');
+			await vscode.commands.executeCommand('lokalyft.runApp', 'repo/web');
+			await waitFor('started');
+			await assert.rejects(readFile(path.join(temp, 'extra')), /ENOENT/);
+			await writeFile(path.join(temp, 'continue'), '');
+			assert.deepStrictEqual(JSON.parse(await waitFor('extra')), { first: true, args: ['--port', '5002'] });
+			assert.deepStrictEqual(JSON.parse(await waitFor('extra2')), { first: true, extra: true });
+			assert.deepStrictEqual(executionStarts.slice(0, 2), ['Lokalyft: repo/web', 'Lokalyft: repo/web']);
+			await vscode.commands.executeCommand('lokalyft.stopApp', 'repo/web');
+			for (const file of ['first', 'extra', 'extra2', 'started', 'continue']) { await rm(path.join(temp, file)); }
+
+			await configure('first', 'sequential', true);
+			await vscode.commands.executeCommand('lokalyft.runApp', 'repo/web');
+			await waitFor('started');
+			await writeFile(path.join(temp, 'continue'), '');
+			await waitFor('failed');
+			await new Promise(resolve => setTimeout(resolve, 1500));
+			await assert.rejects(readFile(path.join(temp, 'extra2')), /ENOENT/);
+			await vscode.commands.executeCommand('lokalyft.stopApp', 'repo/web');
+			for (const file of ['first', 'extra', 'failed', 'started', 'continue']) { await rm(path.join(temp, file)); }
+
+			await configure('first', 'concurrent');
+			await vscode.commands.executeCommand('lokalyft.runApp', 'repo/web');
+			await waitFor('started');
+			assert.deepStrictEqual(JSON.parse(await waitFor('extra')), { first: false, args: ['--port', '5002'] });
+			assert.strictEqual(JSON.parse(await waitFor('extra2')).first, false);
+			assert.ok(vscode.window.terminals.some(terminal => terminal.name === 'Lokalyft: repo/web (additional 1)'));
+			assert.ok(vscode.window.terminals.some(terminal => terminal.name === 'Lokalyft: repo/web (additional 2)'));
+			await writeFile(path.join(temp, 'continue'), '');
+			await waitFor('first');
+			await vscode.commands.executeCommand('lokalyft.stopApp', 'repo/web');
+			const deadline = Date.now() + 5000;
+			while (vscode.window.terminals.some(terminal => terminal.name.startsWith('Lokalyft: repo/web')) && Date.now() < deadline) {
+				await new Promise(resolve => setTimeout(resolve, 50));
+			}
+			assert.ok(!vscode.window.terminals.some(terminal => terminal.name.startsWith('Lokalyft: repo/web')));
+			for (const file of ['first', 'extra', 'extra2', 'started', 'continue']) { await rm(path.join(temp, file)); }
+			await vscode.workspace.fs.writeFile(config, Buffer.from(JSON.stringify({ repositories: [{
+				name: 'repo', directory: temp, mainBranch: 'main', url: 'source', packageManager: 'npm',
+				apps: [{ name: 'web', directory: '.', runCommand: 'first', additionalCommands: [
+					{ command: 'extra', args: ['--port', '5002'], mode: 'concurrent' },
+					{ command: 'extra2', args: [], mode: 'sequential' }
+				] }]
+			}] })));
+			await vscode.commands.executeCommand('lokalyft.runApp', 'repo/web');
+			await waitFor('started');
+			assert.deepStrictEqual(JSON.parse(await waitFor('extra')), { first: false, args: ['--port', '5002'] });
+			assert.deepStrictEqual(JSON.parse(await waitFor('extra2')), { first: false, extra: true });
+			await writeFile(path.join(temp, 'continue'), '');
+			await waitFor('first');
+			await vscode.commands.executeCommand('lokalyft.stopApp', 'repo/web');
+			for (const file of ['first', 'extra', 'extra2', 'started', 'continue']) { await rm(path.join(temp, file)); }
+			await vscode.workspace.fs.writeFile(config, Buffer.from(JSON.stringify({ repositories: [{
+				name: 'repo', directory: temp, mainBranch: 'main', url: 'source', packageManager: 'npm',
+				apps: [{ name: 'web', directory: '.', runCommand: 'first', additionalCommands: [
+					{ command: 'extra', args: ['--port', '5002'], mode: 'parallel-sequential' },
+					{ command: 'after', args: [], mode: 'sequential' },
+					{ command: 'extra2', args: [], mode: 'parallel-sequential' }
+				] }]
+			}] })));
+			await vscode.commands.executeCommand('lokalyft.runApp', 'repo/web');
+			await waitFor('started');
+			await assert.rejects(readFile(path.join(temp, 'extra')), /ENOENT/);
+			await writeFile(path.join(temp, 'continue'), '');
+			assert.deepStrictEqual(JSON.parse(await waitFor('extra')), { first: true, args: ['--port', '5002'] });
+			await waitFor('after');
+			assert.deepStrictEqual(JSON.parse(await waitFor('extra2')), { first: true, extra: true });
+			await vscode.commands.executeCommand('lokalyft.stopApp', 'repo/web');
+			for (const file of ['first', 'extra', 'extra2', 'after', 'started', 'continue']) { await rm(path.join(temp, file)); }
+
+			await vscode.workspace.fs.writeFile(config, Buffer.from(JSON.stringify({ repositories: [{
+				name: 'repo', directory: temp, mainBranch: 'main', url: 'source', packageManager: 'npm',
+				apps: [{ name: 'web', directory: '.', runCommand: 'first', additionalCommands: [
+					{ command: 'fail', args: [], mode: 'parallel-sequential' },
+					{ command: 'extra2', args: [], mode: 'parallel-sequential' }
+				] }]
+			}] })));
+			await vscode.commands.executeCommand('lokalyft.runApp', 'repo/web');
+			await waitFor('started');
+			await writeFile(path.join(temp, 'continue'), '');
+			await waitFor('failed');
+			await new Promise(resolve => setTimeout(resolve, 1500));
+			await assert.rejects(readFile(path.join(temp, 'extra2')), /ENOENT/);
+			assert.ok(vscode.window.terminals.some(terminal => terminal.name === 'Lokalyft: repo/web'));
+			await waitFor('first');
+			await vscode.commands.executeCommand('lokalyft.stopApp', 'repo/web');
+			for (const file of ['first', 'failed', 'started', 'continue']) { await rm(path.join(temp, file)); }
+
+			await vscode.workspace.fs.writeFile(config, Buffer.from(JSON.stringify({ repositories: [{
+				name: 'repo', directory: temp, mainBranch: 'main', url: 'source', packageManager: 'npm',
+				apps: [{ name: 'web', directory: '.', runCommand: 'fail', additionalCommands: [
+					{ command: 'extra', args: [], mode: 'parallel-sequential' }
+				] }]
+			}] })));
+			await vscode.commands.executeCommand('lokalyft.runApp', 'repo/web');
+			await waitFor('failed');
+			await new Promise(resolve => setTimeout(resolve, 500));
+			await assert.rejects(readFile(path.join(temp, 'extra')), /ENOENT/);
+			await vscode.commands.executeCommand('lokalyft.stopApp', 'repo/web');
+			await rm(path.join(temp, 'failed'));
+			await vscode.workspace.fs.writeFile(config, Buffer.from(JSON.stringify({ repositories: [{
+				name: 'repo', directory: temp, mainBranch: 'main', url: 'source', packageManager: 'npm',
+				apps: [{ name: 'web', directory: '.', runCommand: 'first', additionalCommands: [
+					{ command: 'worker', args: [], mode: 'concurrent' },
+					{ command: 'extra2', args: [], mode: 'parallel-sequential' },
+					{ command: 'after', args: [], mode: 'concurrent' }
+				] }]
+			}] })));
+			await vscode.commands.executeCommand('lokalyft.runApp', 'repo/web');
+			await waitFor('started');
+			await waitFor('worker-started');
+			await waitFor('after');
+			await assert.rejects(readFile(path.join(temp, 'extra2')), /ENOENT/);
+			await writeFile(path.join(temp, 'worker-continue'), '');
+			await waitFor('worker-done');
+			assert.deepStrictEqual(JSON.parse(await waitFor('extra2')), { first: false, extra: false });
+			assert.ok(vscode.window.terminals.some(terminal => terminal.name === 'Lokalyft: repo/web (additional 1)'));
+			assert.ok(vscode.window.terminals.some(terminal => terminal.name === 'Lokalyft: repo/web (additional 3)'));
+			await writeFile(path.join(temp, 'continue'), '');
+			await waitFor('first');
+			await vscode.commands.executeCommand('lokalyft.stopApp', 'repo/web');
+			for (const file of ['first', 'started', 'continue', 'worker-started', 'worker-continue', 'worker-done', 'extra2', 'after']) {
+				await rm(path.join(temp, file));
+			}
+			await vscode.workspace.fs.writeFile(config, Buffer.from(JSON.stringify({ repositories: [{
+				name: 'repo', directory: temp, mainBranch: 'main', url: 'source', packageManager: 'npm',
+				apps: [{ name: 'web', directory: '.', runCommand: 'first', additionalCommands: [
+					{ command: 'fail', args: [], mode: 'concurrent' },
+					{ command: 'extra2', args: [], mode: 'parallel-sequential' },
+					{ command: 'after', args: [], mode: 'concurrent' }
+				] }]
+			}] })));
+			await vscode.commands.executeCommand('lokalyft.runApp', 'repo/web');
+			await waitFor('started');
+			await waitFor('failed');
+			await waitFor('after');
+			await new Promise(resolve => setTimeout(resolve, 500));
+			await assert.rejects(readFile(path.join(temp, 'extra2')), /ENOENT/);
+			await writeFile(path.join(temp, 'continue'), '');
+			await waitFor('first');
+			await vscode.commands.executeCommand('lokalyft.stopApp', 'repo/web');
+			for (const file of ['first', 'started', 'continue', 'failed', 'after']) { await rm(path.join(temp, file)); }
+			await configure('first', 'concurrent', false, true);
+			await vscode.commands.executeCommand('lokalyft.runApp', 'repo/web');
+			await waitFor('started');
+			assert.deepStrictEqual(JSON.parse(await waitFor('extra')), { first: false, args: ['--port', '5002'] });
+			await writeFile(path.join(temp, 'continue'), '');
+			await waitFor('first');
+		} finally {
+			startListener.dispose();
+			await vscode.commands.executeCommand('lokalyft.stopApps');
+			await vscode.workspace.fs.writeFile(config, originalConfig);
+			await rm(temp, { recursive: true, force: true });
+		}
 	});
 
 	test('runs apps in separate terminals and stops only those terminals', async function () {

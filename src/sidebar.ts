@@ -20,9 +20,9 @@ export function sidebarHtml(stylesheetUri: string, cspSource: string, clonedRepo
 			</details>`;
 	const services = repositories.flatMap(repository => {
 		if (repository.pendingDiscovery && !repository.apps.length) {
-			return [{ name: repository.name, pending: true }];
+			return [{ name: repository.name, pending: true, editable: false }];
 		}
-		return repository.apps.map(app => ({ name: `${repository.name}/${app.name}`, pending: repository.pendingDiscovery === true }));
+		return repository.apps.map(app => ({ name: `${repository.name}/${app.name}`, pending: repository.pendingDiscovery === true, editable: true }));
 	});
 	const runningCount = services.filter(service => !service.pending && runningApps.has(service.name)).length;
 	const commandLink = (command: string, name: string) => `command:${command}?${encodeURIComponent(JSON.stringify([name]))}`;
@@ -44,6 +44,7 @@ export function sidebarHtml(stylesheetUri: string, cspSource: string, clonedRepo
 				${running ? `<a class="service-button service-terminal" href="${commandLink('lokalyft.showAppTerminal', service.name)}" aria-label="Show terminal for ${name}" title="Show terminal for ${name}">${terminalIcon}</a>` : ''}
 				${!isHost ? `<a class="service-button host-service" href="${commandLink('lokalyft.setHostApp', service.name)}" aria-label="Make ${name} the host app">Make Host</a>` : ''}`}
 				${isHost ? `<a class="service-button host-service" href="${commandLink('lokalyft.clearHostApp', service.name)}" aria-label="Remove ${name} as host app">Remove Host</a>` : ''}
+				${service.editable ? `<a class="service-button edit-service" href="${commandLink('lokalyft.editAppRunSettings', service.name)}" aria-label="Edit run settings for ${name}">Edit Run</a>` : ''}
 			</div>
 		</li>`;
 	}).join('');
@@ -183,7 +184,8 @@ export class LokalyftSidebarProvider implements vscode.WebviewViewProvider {
 			enableCommandUris: [
 				'lokalyft.addRepository', 'lokalyft.findRepositories', 'lokalyft.setupRepositories',
 				'lokalyft.openConfiguration', 'lokalyft.runApps', 'lokalyft.stopApps', 'lokalyft.showActions',
-				'lokalyft.runApp', 'lokalyft.stopApp', 'lokalyft.showAppTerminal', 'lokalyft.setHostApp', 'lokalyft.clearHostApp'
+				'lokalyft.runApp', 'lokalyft.stopApp', 'lokalyft.showAppTerminal', 'lokalyft.setHostApp', 'lokalyft.clearHostApp',
+				'lokalyft.editAppRunSettings'
 			]
 		};
 		view.onDidDispose(() => {
