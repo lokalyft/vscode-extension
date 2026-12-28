@@ -1,4 +1,6 @@
 import { spawn } from 'node:child_process';
+import { stat } from 'node:fs/promises';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { promptFoundRepositories, promptRepository, selectRepositoryFolder } from './addRepository';
@@ -23,6 +25,152 @@ interface AppTerminal {
 }
 
 type HostPickItem = vscode.QuickPickItem & { hostApp: string | null };
+
+export async function downloadConfiguration(
+	source: vscode.Uri,
+	showSaveDialog: (options: vscode.SaveDialogOptions) => Thenable<vscode.Uri | undefined> = options => vscode.window.showSaveDialog(options)
+): Promise<vscode.Uri | undefined> {
+	const ensureSaved = () => {
+		if (vscode.workspace.textDocuments.some(document => document.uri.toString() === source.toString() && document.isDirty)) {
+			throw new Error('Save the Lokalyft configuration before downloading it.');
+		}
+	};
+	ensureSaved();
+	const folder = vscode.workspace.workspaceFolders?.[0]?.uri ?? vscode.Uri.file(os.homedir());
+	const destination = await showSaveDialog({
+		defaultUri: vscode.Uri.joinPath(folder, 'lokalyft.config.json'),
+		filters: { 'JSON files': ['json'] },
+		saveLabel: 'Download Configuration'
+	});
+	if (!destination) {
+		return;
+	}
+	ensureSaved();
+	if (destination.toString() === source.toString()) {
+		throw new Error('Choose a different destination for the configuration copy.');
+	}
+	const contents = await vscode.workspace.fs.readFile(source);
+	ensureSaved();
+	await vscode.workspace.fs.writeFile(destination, contents);
+	return destination;
+}
+
+interface ImportPrompts {
+	select(options: vscode.OpenDialogOptions): Thenable<vscode.Uri[] | undefined>;
+	preview(uri: vscode.Uri): Thenable<unknown>;
+	confirm(removedDirectories: string[], pendingRepositories: string[]): Thenable<string | undefined>;
+}
+
+async function prepareImportedConfiguration(contents: Uint8Array): Promise<{ contents: Uint8Array; removedDirectories: string[]; pendingRepositories: string[] }> {
+	let config: unknown;
+	try {
+		config = JSON.parse(Buffer.from(contents).toString('utf8'));
+	} catch {
+		throw new Error('The selected configuration is not valid JSON.');
+	}
+	const removedDirectories: string[] = [];
+	const pendingRepositories: string[] = [];
+	const isRecord = (value: unknown): value is Record<string, unknown> =>
+		typeof value === 'object' && value !== null && !Array.isArray(value);
+	const isDirectory = async (directory: string): Promise<boolean> => {
+		if (!directory.trim() || !path.isAbsolute(directory) || directory.includes('\0')) { return false; }
+		try {
+			return (await stat(directory)).isDirectory();
+		} catch (error) {
+			if (error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) {
+				return false;
+			}
+			throw error;
+		}
+	};
+	const checkDirectory = async (item: Record<string, unknown>, key: string, label: string) => {
+		const directory = item[key];
+		if (typeof directory !== 'string' || directory === '') { return false; }
+		if (!await isDirectory(directory)) {
+			delete item[key];
+			removedDirectories.push(`${label}: ${directory}`);
+			return true;
+		}
+		return false;
+	};
+	if (isRecord(config)) {
+		await checkDirectory(config, 'repositoryDirectory', 'Repository root');
+		if (Array.isArray(config.repositories)) {
+			for (const [index, repository] of config.repositories.entries()) {
+				if (isRecord(repository)) {
+					const name = typeof repository.name === 'string' ? repository.name : `Repository ${index + 1}`;
+					const invalidDirectory = await checkDirectory(repository, 'directory', name);
+					const ownDirectory = typeof repository.directory === 'string' && repository.directory !== '' ? repository.directory : undefined;
+					const root = typeof config.repositoryDirectory === 'string' && config.repositoryDirectory !== '' ? config.repositoryDirectory : undefined;
+					const validName = typeof repository.name === 'string' && /^[a-zA-Z0-9._-]+$/.test(repository.name) &&
+						repository.name !== '.' && repository.name !== '..';
+					const location = ownDirectory ?? (root && validName && typeof repository.name === 'string' ? path.join(root, repository.name) : undefined);
+					if ((invalidDirectory || !location || !await isDirectory(location)) && validName &&
+						(!('pendingDiscovery' in repository) || repository.pendingDiscovery === true)) {
+						if (repository.pendingDiscovery !== true) { pendingRepositories.push(name); }
+						repository.pendingDiscovery = true;
+					}
+				}
+			}
+		}
+	}
+	const updated = removedDirectories.length || pendingRepositories.length ? Buffer.from(`${JSON.stringify(config, null, 2)}\n`, 'utf8') : contents;
+	const state = configurationState(Buffer.from(updated).toString('utf8'));
+	if (state.kind === 'invalid') {
+		throw new Error(`Invalid configuration: ${state.message}`);
+	}
+	return { contents: updated, removedDirectories, pendingRepositories };
+}
+
+export async function importConfiguration(destination: vscode.Uri, prompts: ImportPrompts = {
+	select: options => vscode.window.showOpenDialog(options),
+	preview: async uri => vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri), { preview: true }),
+	confirm: (removedDirectories, pendingRepositories) => vscode.window.showWarningMessage(
+		'Replace the shared Lokalyft configuration with the file shown in the editor?',
+		{ modal: true, detail: `Existing configuration will be replaced. Review repository paths and scripts before importing.${
+			removedDirectories.length ? `\n\nThese invalid folders will be removed:\n${removedDirectories.join('\n')}` : ''
+		}${pendingRepositories.length ? `\n\nRepositories marked pending cloning:\n${pendingRepositories.join('\n')}` : ''}` },
+		'Import Configuration'
+	)
+}): Promise<{ removedDirectories: string[]; pendingRepositories: string[] } | undefined> {
+	const ensureSaved = (uri: vscode.Uri) => {
+		if (vscode.workspace.textDocuments.some(document => document.uri.toString() === uri.toString() && document.isDirty)) {
+			throw new Error('Save or discard configuration edits before importing.');
+		}
+	};
+	ensureSaved(destination);
+	const selected = await prompts.select({
+		canSelectMany: false, canSelectFiles: true, canSelectFolders: false,
+		filters: { 'JSON files': ['json'] }, openLabel: 'Select Configuration',
+		defaultUri: vscode.Uri.file(os.homedir())
+	});
+	if (!selected?.length) { return; }
+	const source = selected[0];
+	if (source.toString() === destination.toString()) {
+		throw new Error('Choose a configuration file other than the current shared configuration.');
+	}
+	ensureSaved(source);
+	ensureSaved(destination);
+	const original = await vscode.workspace.fs.readFile(destination);
+	const contents = await vscode.workspace.fs.readFile(source);
+	const prepared = await prepareImportedConfiguration(contents);
+	await prompts.preview(source);
+	if (await prompts.confirm(prepared.removedDirectories, prepared.pendingRepositories) !== 'Import Configuration') { return; }
+	ensureSaved(source);
+	ensureSaved(destination);
+	if (!Buffer.from(original).equals(await vscode.workspace.fs.readFile(destination)) ||
+		!Buffer.from(contents).equals(await vscode.workspace.fs.readFile(source))) {
+		throw new Error('A configuration file changed during import. Try again.');
+	}
+	const latest = await prepareImportedConfiguration(contents);
+	if (!Buffer.from(prepared.contents).equals(latest.contents)) {
+		throw new Error('A configuration directory changed during import. Try again.');
+	}
+	ensureSaved(source);
+	ensureSaved(destination);
+	await vscode.workspace.fs.writeFile(destination, prepared.contents);
+	return { removedDirectories: prepared.removedDirectories, pendingRepositories: prepared.pendingRepositories };
+}
 
 export async function promptHostApp(
 	config: LokalyftConfig,
@@ -125,6 +273,12 @@ export function activate(context: vscode.ExtensionContext) {
 		configWatcher.onDidDelete(() => void sidebar.refresh(true))
 	);
 
+	let addingRepository = false;
+	let editingApp = false;
+	let changingEnabled = false;
+	let startingApps = false;
+	let settingHostApp = false;
+	let importingConfiguration = false;
 	context.subscriptions.push(vscode.commands.registerCommand('lokalyft.openConfiguration', async () => {
 		try {
 			const document = await vscode.workspace.openTextDocument(await configurationUri());
@@ -134,11 +288,48 @@ export function activate(context: vscode.ExtensionContext) {
 		}
 	}));
 
-	let addingRepository = false;
-	let editingApp = false;
-	let changingEnabled = false;
+	context.subscriptions.push(vscode.commands.registerCommand('lokalyft.downloadConfiguration', async () => {
+		try {
+			const destination = await downloadConfiguration(await configurationUri());
+			if (destination) {
+				void vscode.window.showInformationMessage(`Lokalyft: Configuration saved to ${destination.fsPath}.`);
+			}
+		} catch (error) {
+			reportError(error);
+		}
+	}));
+
+	context.subscriptions.push(vscode.commands.registerCommand('lokalyft.importConfiguration', async () => {
+		if (importingConfiguration || addingRepository || editingApp || changingEnabled || startingApps || settingHostApp) {
+			void vscode.window.showWarningMessage('Lokalyft: Finish the current operation before importing configuration.');
+			return;
+		}
+		if ([...appTerminals.values()].some(app => app.running)) {
+			void vscode.window.showWarningMessage('Lokalyft: Stop running apps before importing configuration.');
+			return;
+		}
+		importingConfiguration = true;
+		try {
+			const imported = await importConfiguration(await configurationUri());
+			if (imported) {
+				await sidebar.refresh(true);
+				if (imported.removedDirectories.length || imported.pendingRepositories.length) {
+					const removed = imported.removedDirectories.length ? ` Removed invalid folders: ${imported.removedDirectories.join('; ')}.` : '';
+					const pending = imported.pendingRepositories.length ? ` Pending cloning: ${imported.pendingRepositories.join(', ')}.` : '';
+					void vscode.window.showWarningMessage(`Lokalyft: Configuration imported.${removed}${pending} Clone or find local repositories before running apps.`);
+				} else {
+					void vscode.window.showInformationMessage('Lokalyft: Configuration imported.');
+				}
+			}
+		} catch (error) {
+			reportError(error);
+		} finally {
+			importingConfiguration = false;
+		}
+	}));
+
 	context.subscriptions.push(vscode.commands.registerCommand('lokalyft.addRepository', async () => {
-		if (addingRepository || editingApp || changingEnabled) {
+		if (addingRepository || editingApp || changingEnabled || importingConfiguration) {
 			void vscode.window.showWarningMessage('Lokalyft: Finish the current repository operation first.');
 			return;
 		}
@@ -172,7 +363,7 @@ export function activate(context: vscode.ExtensionContext) {
 	}));
 
 	context.subscriptions.push(vscode.commands.registerCommand('lokalyft.findRepositories', async () => {
-		if (addingRepository || editingApp || changingEnabled) {
+		if (addingRepository || editingApp || changingEnabled || importingConfiguration) {
 			void vscode.window.showWarningMessage('Lokalyft: Finish the current repository operation first.');
 			return;
 		}
@@ -235,7 +426,7 @@ export function activate(context: vscode.ExtensionContext) {
 	}));
 
 	context.subscriptions.push(vscode.commands.registerCommand('lokalyft.setupRepositories', async () => {
-		if (addingRepository || editingApp || changingEnabled) {
+		if (addingRepository || editingApp || changingEnabled || importingConfiguration) {
 			void vscode.window.showWarningMessage('Lokalyft: Finish the current repository operation first.');
 			return;
 		}
@@ -423,9 +614,8 @@ export function activate(context: vscode.ExtensionContext) {
 		});
 	};
 
-	let startingApps = false;
 	const startApps = async (selectedApp?: string, rerun = false) => {
-		if (startingApps || editingApp || changingEnabled) {
+		if (startingApps || editingApp || changingEnabled || importingConfiguration) {
 			void vscode.window.showWarningMessage('Lokalyft: Finish the current app operation first.');
 			return;
 		}
@@ -667,14 +857,13 @@ export function activate(context: vscode.ExtensionContext) {
 		}
 		return startApps(name, true);
 	}));
-	let settingHostApp = false;
 	const updateHostApp = async (name: unknown, clear: boolean) => {
 		if ((clear && (typeof name !== 'string' || !name)) ||
 			(!clear && name !== undefined && (typeof name !== 'string' || !name))) {
 			reportError(new Error('Invalid app name.'));
 			return;
 		}
-		if (addingRepository || startingApps || settingHostApp || editingApp || changingEnabled) {
+		if (addingRepository || startingApps || settingHostApp || editingApp || changingEnabled || importingConfiguration) {
 			void vscode.window.showWarningMessage('Lokalyft: Finish the current operation before changing the host app.');
 			return;
 		}
@@ -730,7 +919,7 @@ export function activate(context: vscode.ExtensionContext) {
 			reportError(new Error('Invalid repository or app enable setting.'));
 			return;
 		}
-		if (addingRepository || startingApps || settingHostApp || editingApp || changingEnabled) {
+		if (addingRepository || startingApps || settingHostApp || editingApp || changingEnabled || importingConfiguration) {
 			void vscode.window.showWarningMessage('Lokalyft: Finish the current operation before changing enabled settings.');
 			return;
 		}
@@ -763,7 +952,7 @@ export function activate(context: vscode.ExtensionContext) {
 			reportError(new Error('Invalid app name.'));
 			return;
 		}
-		if (addingRepository || startingApps || settingHostApp || editingApp || changingEnabled) {
+		if (addingRepository || startingApps || settingHostApp || editingApp || changingEnabled || importingConfiguration) {
 			void vscode.window.showWarningMessage('Lokalyft: Finish the current operation before editing run settings.');
 			return;
 		}

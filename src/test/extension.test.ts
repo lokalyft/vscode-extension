@@ -6,7 +6,7 @@ import * as path from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { promptFoundRepositories, promptRepository, selectRepositoryFolder } from '../addRepository';
 import { promptAppRunSettings } from '../appRunSettings';
-import { promptHostApp } from '../extension';
+import { downloadConfiguration, importConfiguration, promptHostApp } from '../extension';
 import { parseConfig } from '../repositories';
 import { configurationState, LokalyftSidebarProvider, setupHtml, sidebarHtml } from '../sidebar';
 
@@ -31,15 +31,188 @@ suite('Extension Test Suite', () => {
 			{ command: 'lokalyft.addRepository', group: '1_setup@1' },
 			{ command: 'lokalyft.findRepositories', group: '1_setup@2' },
 			{ command: 'lokalyft.setupRepositories', group: '1_setup@3' },
-			{ command: 'lokalyft.openConfiguration', group: '2_config@1' }
+			{ command: 'lokalyft.openConfiguration', group: '2_config@1' },
+			{ command: 'lokalyft.downloadConfiguration', group: '2_config@2' },
+			{ command: 'lokalyft.importConfiguration', group: '2_config@3' }
 		]);
+		assert.ok(contributes.commands.some((command: { command: string }) => command.command === 'lokalyft.downloadConfiguration'));
+		assert.ok(contributes.commands.some((command: { command: string }) => command.command === 'lokalyft.importConfiguration'));
+	});
+
+	test('imports only validated, reviewed, unchanged configuration after confirmation', async () => {
+		const temp = await mkdtemp(path.join(os.tmpdir(), 'lokalyft-import-test-'));
+		const source = vscode.Uri.file(path.join(temp, 'source.json'));
+		const destination = vscode.Uri.file(path.join(temp, 'current.json'));
+		const current = Buffer.from('{"repositories":[]}\n');
+		const incoming = Buffer.from(JSON.stringify({ custom: 'preserved', repositories: [{
+			name: 'repo', directory: temp, mainBranch: 'main', url: 'source', packageManager: 'npm', apps: [{ name: 'web', directory: '.' }]
+		}] }));
+		let previews = 0;
+		let confirmations = 0;
+		const prompts = {
+			select: async (options: vscode.OpenDialogOptions) => {
+				assert.strictEqual(options.defaultUri?.toString(), vscode.Uri.file(os.homedir()).toString());
+				return [source];
+			},
+			preview: async (uri: vscode.Uri) => { assert.strictEqual(uri.toString(), source.toString()); previews++; },
+			confirm: async () => { confirmations++; return 'Import Configuration'; }
+		};
+		try {
+			await vscode.workspace.fs.writeFile(destination, current);
+			await vscode.workspace.fs.writeFile(source, incoming);
+			assert.strictEqual(await importConfiguration(destination, { ...prompts, select: async () => undefined }), undefined);
+			assert.strictEqual(await importConfiguration(destination, { ...prompts, confirm: async () => undefined }), undefined);
+			assert.deepStrictEqual(await vscode.workspace.fs.readFile(destination), current);
+			await vscode.workspace.fs.writeFile(source, Buffer.from('{"repositories":[{}]}'));
+			await assert.rejects(importConfiguration(destination, prompts), /Invalid configuration/);
+			await vscode.workspace.fs.writeFile(source, Buffer.from('{'));
+			await assert.rejects(importConfiguration(destination, prompts), /valid JSON/);
+			await vscode.workspace.fs.writeFile(source, incoming);
+			await assert.rejects(importConfiguration(destination, { ...prompts, confirm: async () => {
+				await vscode.workspace.fs.writeFile(destination, Buffer.from('{}'));
+				return 'Import Configuration';
+			} }), /changed during import/);
+			await vscode.workspace.fs.writeFile(destination, current);
+			await assert.rejects(importConfiguration(destination, { ...prompts, confirm: async () => {
+				await vscode.workspace.fs.writeFile(source, Buffer.from('{}'));
+				return 'Import Configuration';
+			} }), /changed during import/);
+			await vscode.workspace.fs.writeFile(source, incoming);
+			await assert.rejects(importConfiguration(destination, { ...prompts, select: async () => [destination] }), /other than/);
+			const document = await vscode.workspace.openTextDocument(destination);
+			const edit = new vscode.WorkspaceEdit();
+			edit.insert(destination, new vscode.Position(0, 0), ' ');
+			assert.ok(await vscode.workspace.applyEdit(edit));
+			await assert.rejects(importConfiguration(destination, prompts), /Save or discard/);
+			assert.ok(await document.save());
+			await vscode.workspace.fs.writeFile(destination, current);
+			assert.deepStrictEqual(await importConfiguration(destination, prompts), { removedDirectories: [], pendingRepositories: [] });
+			assert.deepStrictEqual(await vscode.workspace.fs.readFile(destination), incoming);
+			assert.ok(previews >= 4);
+			assert.strictEqual(confirmations, 1);
+		} finally {
+			await rm(temp, { recursive: true, force: true });
+		}
+	});
+
+	test('import removes invalid local folders and reports them before confirmation', async () => {
+		const temp = await mkdtemp(path.join(os.tmpdir(), 'lokalyft-import-paths-'));
+		const source = vscode.Uri.file(path.join(temp, 'source.json'));
+		const destination = vscode.Uri.file(path.join(temp, 'current.json'));
+		const valid = path.join(temp, 'valid');
+		const file = path.join(temp, 'not-a-folder');
+		const missing = path.join(temp, 'missing');
+		const repo = { mainBranch: 'main', url: 'source', packageManager: 'npm', apps: [{ name: 'web', directory: 'apps/web' }] };
+		try {
+			await mkdir(valid);
+			await writeFile(file, 'file');
+			await vscode.workspace.fs.writeFile(destination, Buffer.from('{}'));
+			await vscode.workspace.fs.writeFile(source, Buffer.from(JSON.stringify({
+				custom: 'preserved', repositoryDirectory: missing, repositories: [
+					{ ...repo, name: 'valid', directory: valid },
+					{ ...repo, name: 'missing', directory: missing },
+					{ ...repo, name: 'file', directory: file },
+					{ ...repo, name: 'relative', directory: 'relative/path' },
+					{ ...repo, name: 'empty', directory: '' }
+				]
+			})));
+			const expected = [`Repository root: ${missing}`, `missing: ${missing}`, `file: ${file}`, 'relative: relative/path'];
+			const result = await importConfiguration(destination, {
+				select: async () => [source],
+				preview: async () => {},
+				confirm: async (removed, pending) => {
+					assert.deepStrictEqual(removed, expected);
+					assert.deepStrictEqual(pending, ['missing', 'file', 'relative', 'empty']);
+					return 'Import Configuration';
+				}
+			});
+			assert.deepStrictEqual(result?.removedDirectories, expected);
+			assert.deepStrictEqual(result?.pendingRepositories, ['missing', 'file', 'relative', 'empty']);
+			const saved = JSON.parse(Buffer.from(await vscode.workspace.fs.readFile(destination)).toString());
+			assert.strictEqual(saved.custom, 'preserved');
+			assert.ok(!('repositoryDirectory' in saved));
+			assert.strictEqual(saved.repositories[0].directory, valid);
+			assert.strictEqual(saved.repositories[0].pendingDiscovery, undefined);
+			for (const repository of saved.repositories.slice(1, 4)) {
+				assert.ok(!('directory' in repository));
+				assert.strictEqual(repository.apps[0].directory, 'apps/web');
+				assert.strictEqual(repository.pendingDiscovery, true);
+			}
+			assert.strictEqual(saved.repositories[4].directory, '');
+			assert.strictEqual(saved.repositories[4].pendingDiscovery, true);
+		} finally {
+			await rm(temp, { recursive: true, force: true });
+		}
+	});
+
+	test('import checks repository folders derived from the shared root', async () => {
+		const temp = await mkdtemp(path.join(os.tmpdir(), 'lokalyft-import-root-'));
+		const source = vscode.Uri.file(path.join(temp, 'source.json'));
+		const destination = vscode.Uri.file(path.join(temp, 'current.json'));
+		const repo = { mainBranch: 'main', url: 'source', packageManager: 'npm', apps: [{ name: 'web', directory: '.' }] };
+		try {
+			await mkdir(path.join(temp, 'present'));
+			await vscode.workspace.fs.writeFile(destination, Buffer.from('{}'));
+			await vscode.workspace.fs.writeFile(source, Buffer.from(JSON.stringify({ repositoryDirectory: temp, repositories: [
+				{ ...repo, name: 'present' },
+				{ ...repo, name: 'absent' },
+				{ ...repo, name: 'pending', pendingDiscovery: true },
+				{ ...repo, name: 'override', directory: temp }
+			] })));
+			const result = await importConfiguration(destination, {
+				select: async () => [source], preview: async () => {},
+				confirm: async (_removed, pending) => { assert.deepStrictEqual(pending, ['absent']); return 'Import Configuration'; }
+			});
+			assert.deepStrictEqual(result?.pendingRepositories, ['absent']);
+			const repos = parseConfig(Buffer.from(await vscode.workspace.fs.readFile(destination)).toString()).repositories;
+			assert.strictEqual(repos[0].pendingDiscovery, undefined);
+			assert.strictEqual(repos[1].pendingDiscovery, true);
+			assert.strictEqual(repos[2].pendingDiscovery, true);
+			assert.strictEqual(repos[3].pendingDiscovery, undefined);
+		} finally {
+			await rm(temp, { recursive: true, force: true });
+		}
+	});
+
+	test('downloads the saved configuration, supports cancellation, and protects the source', async () => {
+		const temp = await mkdtemp(path.join(os.tmpdir(), 'lokalyft-download-test-'));
+		const source = vscode.Uri.file(path.join(temp, 'source.json'));
+		const destination = vscode.Uri.file(path.join(temp, 'copy.json'));
+		const contents = Buffer.from('{\n  "repositories": [],\n  "custom": true\n}\n');
+		try {
+			await vscode.workspace.fs.writeFile(source, contents);
+			const result = await downloadConfiguration(source, async options => {
+				assert.ok(options.defaultUri?.path.endsWith('/.lokalyft.config.json'));
+				return destination;
+			});
+			assert.strictEqual(result?.toString(), destination.toString());
+			assert.deepStrictEqual(await vscode.workspace.fs.readFile(destination), contents);
+			assert.strictEqual(await downloadConfiguration(source, async () => undefined), undefined);
+			await assert.rejects(downloadConfiguration(source, async () => source), /different destination/);
+			assert.deepStrictEqual(await vscode.workspace.fs.readFile(source), contents);
+			await assert.rejects(downloadConfiguration(source, async () => vscode.Uri.file(temp)));
+			const document = await vscode.workspace.openTextDocument(source);
+			const edit = new vscode.WorkspaceEdit();
+			edit.insert(source, new vscode.Position(0, 0), ' ');
+			await assert.rejects(downloadConfiguration(source, async () => {
+				assert.ok(await vscode.workspace.applyEdit(edit));
+				return destination;
+			}), /Save the Lokalyft configuration/);
+			await assert.rejects(downloadConfiguration(source, async () => destination), /Save the Lokalyft configuration/);
+			assert.deepStrictEqual(await vscode.workspace.fs.readFile(destination), contents);
+			assert.ok(await document.save());
+		} finally {
+			await rm(temp, { recursive: true, force: true });
+		}
 	});
 
 	test('Actions view provides run and stop all controls', () => {
 		const html = sidebarHtml('vscode-resource:/sidebar.css', 'vscode-resource:');
-		assert.match(html, /<details class="services-panel" aria-label="App Services" open>[\s\S]*?<summary class="services-header">[\s\S]*?App Services[\s\S]*?<\/summary>[\s\S]*?class="service-content"[\s\S]*?Run All[\s\S]*?Stop All[\s\S]*?<\/details>/);
+		assert.match(html, /<details class="services-panel" aria-label="App Services" open data-panel="services">[\s\S]*?<summary class="services-header">[\s\S]*?App Services[\s\S]*?<\/summary>[\s\S]*?class="service-content"[\s\S]*?Run All[\s\S]*?Stop All[\s\S]*?<\/details>/);
+		assert.match(html, /<div class="services-header-content">\s*<h2>App Services <span>\(0\)<\/span><\/h2>\s*<span class="service-status">Idle &middot; 0\/0 Running<\/span>\s*<\/div>/);
 		assert.match(html, /href="command:lokalyft.runApps"[^>]*>.*Run All<\/a>/);
 		assert.match(html, /<span class="service-button disabled" aria-disabled="true">.*Stop All<\/span>/);
+		assert.match(html, /<button class="service-button icon-action expand-all-service" id="toggle-repositories" type="button" aria-label="Collapse All" title="Collapse All" disabled><svg/);
 		assert.ok(!html.includes('href="command:lokalyft.stopApps"'));
 		assert.ok(html.includes('No app services configured.'));
 		const active = sidebarHtml('style', 'source', [], [], [], new Set(['repo/web']));
@@ -73,7 +246,7 @@ suite('Extension Test Suite', () => {
 		const html = sidebarHtml('style', 'source',
 			state.kind === 'configured' ? state.clonedRepositories : [],
 			state.kind === 'configured' ? state.pendingRepositories : []);
-		const panels = [...html.matchAll(/<details class="repository-panel (cloned|pending)" open>([\s\S]*?)<\/details>/g)];
+		const panels = [...html.matchAll(/<details class="repository-panel (cloned|pending)" open data-panel="\1">([\s\S]*?)<\/details>/g)];
 		assert.strictEqual(panels.length, 2);
 		assert.match(panels[0][2], /Cloned Repositories/);
 		assert.match(panels[0][2], /class="repository-name">ready<\/span><span class="repository-status">Cloned/);
@@ -82,7 +255,7 @@ suite('Extension Test Suite', () => {
 		assert.match(panels[1][2], /href="command:lokalyft.setupRepositories"[\s\S]*?Clone Pending<\/a>/);
 		assert.ok(!panels[0][2].includes('command:lokalyft.setupRepositories'));
 		const emptyPending = sidebarHtml('style', 'source', ['ready']);
-		assert.match(emptyPending, /class="repository-panel pending" open>[\s\S]*?Pending cloning[\s\S]*?<p>No repositories<\/p>/);
+		assert.match(emptyPending, /class="repository-panel pending" open data-panel="pending">[\s\S]*?Pending cloning[\s\S]*?<p>No repositories<\/p>/);
 		assert.ok(!emptyPending.includes('command:lokalyft.setupRepositories'));
 		assert.ok(sidebarHtml('style', 'source', ['<repo>']).includes('class="repository-name">&lt;repo&gt;</span>'));
 	});
@@ -101,9 +274,12 @@ suite('Extension Test Suite', () => {
 		assert.match(html, /<div class="service-details">\s*<span class="service-name">web<\/span>\s*<span class="service-status running">Running<\/span>\s*<\/div>/);
 		assert.match(html, /<div class="service-details">\s*<span class="service-name">api<\/span>\s*<span class="service-status ">Stopped<\/span>\s*<\/div>/);
 		assert.match(html, /<div class="service-details">\s*<span class="service-name">Apps awaiting discovery<\/span>\s*<span class="service-status needs-cloning">Needs cloning<\/span>\s*<\/div>/);
-		assert.match(html, /href="command:lokalyft.rerunApp\?%5B%22ready%2Fweb%22%5D" aria-label="Rerun ready\/web"[^>]*>.*Rerun<\/a>/);
+		assert.match(html, /href="command:lokalyft.rerunApp\?%5B%22ready%2Fweb%22%5D" aria-label="Rerun ready\/web" title="Rerun ready\/web"><svg class="app-action-icon"/);
 		assert.ok(!html.includes('command:lokalyft.rerunApp?%5B%22ready%2Fapi%22%5D'));
+		assert.match(html, /href="command:lokalyft.runApp\?%5B%22ready%2Fapi%22%5D" aria-label="Run ready\/api" title="Run ready\/api"><svg class="app-action-icon"/);
 		assert.ok(html.includes('command:lokalyft.stopApp?%5B%22ready%2Fweb%22%5D'));
+		assert.match(html, /href="command:lokalyft.stopApp\?%5B%22ready%2Fweb%22%5D" aria-label="Stop ready\/web" title="Stop ready\/web"><svg class="app-action-icon"/);
+		assert.match(html, /href="command:lokalyft.editAppRunSettings\?%5B%22ready%2Fweb%22%5D" aria-label="Edit run settings for ready\/web" title="Edit run settings for ready\/web"><svg class="app-action-icon"/);
 		assert.ok(html.includes('command:lokalyft.showAppTerminal?%5B%22ready%2Fweb%22%5D'));
 		assert.match(html, /class="service-button service-terminal"[^>]*aria-label="Show terminal for ready\/web"[^>]*><svg class="terminal-icon"[^>]*aria-hidden="true">[\s\S]*?<\/svg><\/a>/);
 		assert.ok(!html.includes('command:lokalyft.showAppTerminal?%5B%22ready%2Fapi%22%5D'));
@@ -112,9 +288,12 @@ suite('Extension Test Suite', () => {
 		assert.ok(html.includes('command:lokalyft.editAppRunSettings?%5B%22ready%2Fapi%22%5D'));
 		assert.ok(!html.includes('command:lokalyft.editAppRunSettings?%5B%22pending%22%5D'));
 		assert.ok(html.includes('href="command:lokalyft.setHostApp">Set Host</a>'));
+		assert.match(html, /<button class="host-help" type="button" aria-label="About the host app" aria-describedby="host-hint">\?<\/button>\s*<span class="host-hint" id="host-hint" role="tooltip">Optional: Choose a host app to open its URL in your browser when running apps\.<\/span>/);
 		assert.ok(!html.includes('command:lokalyft.setHostApp?'));
 		const hostHtml = sidebarHtml('style', 'source', state.clonedRepositories, state.pendingRepositories, state.repositories, new Set(['ready/web']), 'ready/web');
 		assert.ok(hostHtml.includes('<li class="service-row host-app">'));
+		assert.ok(hostHtml.includes('href="command:lokalyft.setHostApp">Change Host</a>'));
+		assert.ok(hostHtml.includes('aria-describedby="host-hint"'));
 		assert.ok(hostHtml.includes('<span class="service-host-label">Host</span>'));
 		assert.ok(!hostHtml.includes('command:lokalyft.clearHostApp'));
 		assert.ok(html.includes('Needs cloning'));
@@ -135,14 +314,13 @@ suite('Extension Test Suite', () => {
 		assert.strictEqual(state.kind, 'configured');
 		if (state.kind !== 'configured') { return; }
 		const html = sidebarHtml('style', 'source', [], [], state.repositories, new Set(['second/web']));
-		const groups = [...html.matchAll(/<section class="service-group">([\s\S]*?)<\/section>/g)].map(match => match[1]);
-		assert.strictEqual(groups.length, 4);
-		assert.match(groups[0], /<\/svg>first <span class="service-group-count">\(2 apps\)<\/span>[\s\S]*?<\/h3>[\s\S]*?class="service-name">web<\/span>[\s\S]*?class="service-name">api<\/span>/);
-		assert.match(groups[1], /<\/svg>second <span class="service-group-count">\(1 app\)<\/span>[\s\S]*?<\/h3>[\s\S]*?class="service-name">web<\/span>[\s\S]*?Running/);
+		const groups = [...html.matchAll(/<details class="service-group" data-repository="[^"]+" open>([\s\S]*?)<\/details>/g)].map(match => match[1]);
+		assert.strictEqual(groups.length, 3);
+		assert.match(groups[0], /<summary class="service-group-title">[\s\S]*?<\/svg><span class="service-group-label"><span>first<\/span><span class="service-group-count">2 \/ 2 apps selected<\/span><\/span>[\s\S]*?<\/summary>[\s\S]*?class="service-name">web<\/span>[\s\S]*?class="service-name">api<\/span>/);
 		assert.ok(groups[0].includes('command:lokalyft.runApp?%5B%22first%2Fweb%22%5D'));
-		assert.ok(groups[1].includes('command:lokalyft.stopApp?%5B%22second%2Fweb%22%5D'));
-		assert.match(groups[2], /<\/svg>pending <span class="service-group-count">\(0 apps\)<\/span>[\s\S]*?<\/h3>[\s\S]*?Apps awaiting discovery[\s\S]*?Needs cloning[\s\S]*?Clone to Run/);
-		assert.match(groups[3], /<\/svg>empty <span class="service-group-count">\(0 apps\)<\/span>/);
+		assert.match(html, /<li class="service-row single-service">[\s\S]*?class="service-name">second<\/span>[\s\S]*?class="service-app-name">web<\/span>[\s\S]*?Running[\s\S]*?command:lokalyft.stopApp\?%5B%22second%2Fweb%22%5D[\s\S]*?<\/li>/);
+		assert.match(groups[1], /<span>pending<\/span><span class="service-group-count">0 \/ 0 apps selected<\/span>[\s\S]*?<\/summary>[\s\S]*?Apps awaiting discovery[\s\S]*?Needs cloning[\s\S]*?Clone to Run/);
+		assert.match(groups[2], /<span>empty<\/span><span class="service-group-count">0 \/ 0 apps selected<\/span>/);
 		assert.ok(html.includes('Active &middot; 1/4 Running'));
 	});
 
@@ -152,6 +330,7 @@ suite('Extension Test Suite', () => {
 			apps: [{ name: 'web', directory: '.' }, { name: 'api', directory: '.', enabled: false }]
 		}] }));
 		const html = sidebarHtml('style', 'source', [], [], config.repositories);
+		assert.match(html, /<span class="service-group-count">0 \/ 2 apps selected<\/span>/);
 		assert.match(html, /<input type="checkbox" class="enabled-checkbox" data-repository="repo" aria-label="Enable repository repo">/);
 		assert.match(html, /<input type="checkbox" class="enabled-checkbox" data-repository="repo" data-app="web" aria-label="Enable repo\/web">/);
 		assert.match(html, /<input type="checkbox" class="enabled-checkbox" data-repository="repo" data-app="api" aria-label="Enable repo\/api">/);
@@ -162,6 +341,7 @@ suite('Extension Test Suite', () => {
 			apps: [{ name: 'web', directory: '.' }, { name: 'api', directory: '.', enabled: false }]
 		}] })).repositories);
 		assert.match(partial, /data-repository="repo" data-indeterminate="true" aria-label="Enable repository repo">/);
+		assert.match(partial, /<span class="service-group-count">1 \/ 2 apps selected<\/span>/);
 		assert.ok(partial.includes('command:lokalyft.runApp?%5B%22repo%2Fweb%22%5D'));
 		assert.ok(!partial.includes('command:lokalyft.runApp?%5B%22repo%2Fapi%22%5D'));
 	});
@@ -174,8 +354,32 @@ suite('Extension Test Suite', () => {
 		const html = sidebarHtml('style', 'source', [], [], config.repositories);
 		assert.match(html, /data-repository="new" aria-label="Enable repository new" checked/);
 		assert.match(html, /data-repository="ready" aria-label="Enable repository ready" checked/);
-		assert.match(html, /data-repository="ready" data-app="web" aria-label="Enable ready\/web" checked/);
-		assert.match(html, /<h3 class="service-group-title"><input type="checkbox"[^>]*data-repository="ready"[^>]*><svg class="repository-icon"/);
+		assert.doesNotMatch(html, /data-repository="ready" data-app=/);
+		assert.match(html, /<li class="service-row single-service">\s*<input type="checkbox"[^>]*data-repository="ready"[^>]*>\s*<svg class="repository-icon"/);
+	});
+
+	test('single-app rows preserve host, pending and disabled states', () => {
+		const makeHtml = (repositoryEnabled: boolean, appEnabled: boolean, pending = false) => sidebarHtml(
+			'style', 'source', [], [], parseConfig(JSON.stringify({ repositories: [{
+				name: 'repo', mainBranch: 'main', url: 'source', packageManager: 'npm', enabled: repositoryEnabled,
+				...(pending ? { pendingDiscovery: true } : {}), apps: [{ name: 'repo', directory: '.', enabled: appEnabled }]
+			}] })).repositories, new Set(['repo/repo']), 'repo/repo'
+		);
+		const enabled = makeHtml(true, true);
+		assert.match(enabled, /<li class="service-row single-service host-app">/);
+		assert.match(enabled, /data-repository="repo" aria-label="Enable repository repo" checked/);
+		assert.doesNotMatch(enabled, /class="service-app-name"/);
+		assert.match(enabled, /class="service-host-label">Host/);
+		assert.match(enabled, /aria-label="Rerun repo\/repo"/);
+		assert.match(enabled, /id="toggle-repositories"[^>]* disabled>/);
+		assert.doesNotMatch(enabled, /<details class="service-group"/);
+		for (const html of [makeHtml(false, true), makeHtml(true, false)]) {
+			assert.match(html, /data-repository="repo" aria-label="Enable repository repo">/);
+			assert.match(html, /class="service-button icon-action run-service disabled"/);
+		}
+		const pending = makeHtml(true, true, true);
+		assert.match(pending, /Needs cloning/);
+		assert.match(pending, /Clone to Run/);
 	});
 
 	test('checkbox changes request the corresponding persisted enabled setting', async () => {
@@ -192,8 +396,8 @@ suite('Extension Test Suite', () => {
 		}
 		const partial = new Checkbox(false, { repository: 'mixed' });
 		runInNewContext(script, {
-			acquireVsCodeApi: () => ({ postMessage: (value: unknown) => { message = value; } }),
-			document: { querySelectorAll: () => [partial], addEventListener: (_name: string, listener: typeof change) => { change = listener; } },
+			acquireVsCodeApi: () => ({ getState: () => undefined, postMessage: (value: unknown) => { message = value; } }),
+			document: { getElementById: () => ({ dataset: {}, setAttribute: () => {}, addEventListener: () => {} }), querySelectorAll: (selector: string) => selector === '.enabled-checkbox[data-indeterminate="true"]' ? [partial] : [], addEventListener: (_name: string, listener: typeof change) => { change = listener; } },
 			HTMLInputElement: Checkbox
 		});
 		assert.strictEqual(partial.indeterminate, true);
@@ -205,6 +409,93 @@ suite('Extension Test Suite', () => {
 		const repository = new Checkbox(true, { repository: 'repo' });
 		change({ target: repository });
 		assert.deepStrictEqual(JSON.parse(JSON.stringify(message)), { type: 'setEnabled', repository: 'repo', app: null, enabled: true });
+	});
+
+	test('repository expansion state survives sidebar refreshes', async () => {
+		const extension = vscode.extensions.getExtension('lokalyft.lokalyft');
+		assert.ok(extension);
+		const script = await readFile(path.join(extension.extensionPath, 'resources', 'sidebar.js'), 'utf8');
+		let state: { collapsedRepositories: string[]; other: boolean } = { collapsedRepositories: ['first'], other: true };
+		const group = (repository: string) => ({
+			dataset: { repository }, open: true, toggle: () => {},
+			addEventListener(_name: string, listener: () => void) { this.toggle = listener; }
+		});
+		const first = group('first');
+		const second = group('second');
+		const toggleAll = {
+			dataset: { action: '' }, label: '', title: '', click: () => {},
+			setAttribute(_name: string, value: string) { this.label = value; },
+			addEventListener(_name: string, listener: () => void) { this.click = listener; }
+		};
+		runInNewContext(script, {
+			acquireVsCodeApi: () => ({ getState: () => state, setState: (value: typeof state) => { state = value; } }),
+			document: { getElementById: () => toggleAll, querySelectorAll: (selector: string) => selector === '.service-group' ? [first, second] : [], addEventListener: () => {} }
+		});
+		assert.strictEqual(first.open, false);
+		assert.strictEqual(second.open, true);
+		assert.strictEqual(toggleAll.label, 'Collapse All');
+		assert.strictEqual(toggleAll.title, 'Collapse All');
+		assert.strictEqual(toggleAll.dataset.action, 'collapse');
+		toggleAll.click();
+		assert.strictEqual(first.open, false);
+		assert.strictEqual(second.open, false);
+		assert.strictEqual(toggleAll.label, 'Expand All');
+		assert.strictEqual(toggleAll.title, 'Expand All');
+		assert.strictEqual(toggleAll.dataset.action, 'expand');
+		assert.deepStrictEqual(JSON.parse(JSON.stringify(state)), { collapsedRepositories: ['first', 'second'], other: true });
+		toggleAll.click();
+		assert.strictEqual(first.open, true);
+		assert.strictEqual(second.open, true);
+		assert.strictEqual(toggleAll.label, 'Collapse All');
+		assert.deepStrictEqual(JSON.parse(JSON.stringify(state)), { collapsedRepositories: [], other: true });
+		first.open = false;
+		first.toggle();
+		second.open = false;
+		second.toggle();
+		assert.strictEqual(toggleAll.label, 'Expand All');
+		assert.deepStrictEqual(JSON.parse(JSON.stringify(state)), { collapsedRepositories: ['first', 'second'], other: true });
+		first.open = true;
+		first.toggle();
+		assert.strictEqual(toggleAll.label, 'Collapse All');
+		assert.deepStrictEqual(JSON.parse(JSON.stringify(state)), { collapsedRepositories: ['second'], other: true });
+	});
+
+	test('top-level panel expansion state survives sidebar refreshes independently', async () => {
+		const extension = vscode.extensions.getExtension('lokalyft.lokalyft');
+		assert.ok(extension);
+		const script = await readFile(path.join(extension.extensionPath, 'resources', 'sidebar.js'), 'utf8');
+		let state: { collapsedPanels?: string[]; collapsedRepositories: string[]; other: boolean } = { collapsedRepositories: ['repo'], other: true };
+		const render = () => {
+			const panels = ['cloned', 'pending', 'services'].map(panel => ({
+				dataset: { panel }, open: true, toggle: () => {},
+				addEventListener(_name: string, listener: () => void) { this.toggle = listener; }
+			}));
+			runInNewContext(script, {
+				acquireVsCodeApi: () => ({ getState: () => state, setState: (value: typeof state) => { state = value; } }),
+				document: {
+					getElementById: () => ({ dataset: {}, setAttribute: () => {}, addEventListener: () => {} }),
+					querySelectorAll: (selector: string) => selector === '[data-panel]' ? panels : [],
+					addEventListener: () => {}
+				}
+			});
+			return panels;
+		};
+		let panels = render();
+		assert.deepStrictEqual(panels.map(panel => panel.open), [true, true, true]);
+		panels[0].open = false;
+		panels[0].toggle();
+		panels[2].open = false;
+		panels[2].toggle();
+		assert.deepStrictEqual(JSON.parse(JSON.stringify(state)), { collapsedRepositories: ['repo'], collapsedPanels: ['cloned', 'services'], other: true });
+		panels = render();
+		assert.deepStrictEqual(panels.map(panel => panel.open), [false, true, false]);
+		panels[0].open = true;
+		panels[0].toggle();
+		panels[1].open = false;
+		panels[1].toggle();
+		panels = render();
+		assert.deepStrictEqual(panels.map(panel => panel.open), [true, false, false]);
+		assert.deepStrictEqual(JSON.parse(JSON.stringify(state)), { collapsedRepositories: ['repo'], collapsedPanels: ['services', 'pending'], other: true });
 	});
 
 	test('sidebar checkbox messages persist settings and refresh their checked state', async () => {
@@ -385,17 +676,25 @@ suite('Extension Test Suite', () => {
 		assert.strictEqual(await pendingResult, undefined);
 	});
 
-	test('setup screen provides configuration and skip actions and escapes errors', () => {
+	test('setup screen provides configuration actions and escapes errors', () => {
 		const html = setupHtml('vscode-resource:/sidebar.css', 'vscode-resource:', 'vscode-resource:/logo.svg', { kind: 'empty' });
 		assert.ok(html.includes('Welcome to Lokalyft!'));
-		assert.ok(html.includes('href="command:lokalyft.addRepository"'));
-		assert.ok(html.includes('class="secondary-button" href="command:lokalyft.findRepositories">Find Local Repositories</a>'));
-		assert.ok(html.includes('href="command:lokalyft.openConfiguration"'));
-		assert.ok(html.includes('href="command:lokalyft.showActions"'));
+		assert.ok(html.includes('href="command:lokalyft.addRepository"><svg class="action-icon"'));
+		assert.ok(html.includes('href="command:lokalyft.findRepositories"><svg class="action-icon"'));
+		assert.ok(html.includes('href="command:lokalyft.openConfiguration"><svg class="action-icon"'));
+		assert.ok(html.includes('href="command:lokalyft.importConfiguration"'));
+		assert.ok(html.includes('<span>Add Repository</span><span class="action-trailing"'));
+		assert.ok(!html.includes('Skip setup, open Actions'));
 		const invalid = setupHtml('vscode-resource:/sidebar.css', 'vscode-resource:', 'vscode-resource:/logo.svg',
 			{ kind: 'invalid', message: '<invalid & unsafe>' });
 		assert.ok(invalid.includes('&lt;invalid &amp; unsafe&gt;'));
+		assert.ok(invalid.includes('href="command:lokalyft.importConfiguration"'));
 		assert.ok(!invalid.includes('<invalid & unsafe>'));
+		for (const page of [html, invalid]) {
+			assert.match(page, /href="command:lokalyft.importConfiguration"><svg class="action-icon"[\s\S]*?<\/svg><span>Import configuration<\/span><\/a>\s*<button class="import-help" type="button" aria-label="About importing configuration" aria-describedby="import-hint">\?<\/button>/);
+			assert.ok(page.includes('id="import-hint" role="tooltip"'));
+			assert.ok(page.includes('Use a configuration shared by a teammate to get their list of repositories and apps, or restore your own backup.'));
+		}
 	});
 
 	test('prompts only for a remote URL and validates the derived repository name', async () => {

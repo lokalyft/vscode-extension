@@ -6,8 +6,12 @@ export function sidebarHtml(stylesheetUri: string, cspSource: string, clonedRepo
 	const cloneIcon = '<svg class="repository-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>';
 	const repoIcon = '<svg class="repository-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4a2 2 0 0 1 2-2h12v17H7a2 2 0 0 1-2-2V4Zm0 13a2 2 0 0 1 2-2h12M9 19v3l3-1.5 3 1.5v-3"/></svg>';
 	const terminalIcon = '<svg class="terminal-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3m5 0h5"/></svg>';
+	const runIcon = '<svg class="app-action-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.8a1 1 0 0 1 1.5-.86l11 7.2a1 1 0 0 1 0 1.72l-11 7.2A1 1 0 0 1 7 19.2V4.8Z"/></svg>';
+	const rerunIcon = '<svg class="app-action-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 6.7M20 4v7h-7"/></svg>';
+	const stopIcon = '<svg class="app-action-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="1"/></svg>';
+	const editIcon = '<svg class="app-action-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 5 4 4M4 20l4.5-1 10.2-10.2a2.1 2.1 0 0 0-3-3L5.5 16 4 20Z"/></svg>';
 	const repositoryList = (label: string, names: string[], pending: boolean) => `
-			<details class="repository-panel ${pending ? 'pending' : 'cloned'}" open>
+			<details class="repository-panel ${pending ? 'pending' : 'cloned'}" open data-panel="${pending ? 'pending' : 'cloned'}">
 				<summary>
 					${pending ? cloneIcon : folderIcon}
 					<span class="repository-title">${label}</span>
@@ -21,6 +25,7 @@ export function sidebarHtml(stylesheetUri: string, cspSource: string, clonedRepo
 	const serviceGroups = repositories.map(repository => ({
 		name: repository.name,
 		appCount: repository.apps.length,
+		selectedAppCount: repository.enabled === false ? 0 : repository.apps.filter(app => app.enabled !== false).length,
 		enabled: repository.enabled !== false && (repository.apps.length === 0 || repository.apps.every(app => app.enabled !== false)),
 		partial: repository.enabled !== false && repository.apps.some(app => app.enabled !== false) && repository.apps.some(app => app.enabled === false),
 		services: repository.pendingDiscovery && !repository.apps.length
@@ -32,29 +37,31 @@ export function sidebarHtml(stylesheetUri: string, cspSource: string, clonedRepo
 	const commandLink = (command: string, name: string) => `command:${command}?${encodeURIComponent(JSON.stringify([name]))}`;
 	const enabledCheckbox = (repository: string, app: string | undefined, enabled: boolean, partial = false) =>
 		`<input type="checkbox" class="enabled-checkbox" data-repository="${escapeHtml(repository)}"${app === undefined ? '' : ` data-app="${escapeHtml(app)}"`}${partial ? ' data-indeterminate="true"' : ''} aria-label="Enable ${app === undefined ? `repository ${escapeHtml(repository)}` : escapeHtml(`${repository}/${app}`)}"${enabled ? ' checked' : ''}>`;
-	const serviceRows = (groupServices: typeof services) => groupServices.map(service => {
+	const serviceRows = (groupServices: typeof services, single = false) => groupServices.map(service => {
 		const running = !service.pending && runningApps.has(service.name);
 		const isHost = hostApp === service.name;
 		const name = escapeHtml(service.name);
-		return `<li class="service-row${isHost ? ' host-app' : ''}">
-			${service.editable ? enabledCheckbox(service.repositoryName, service.displayName, service.enabled) : ''}
+		return `<li class="service-row${single ? ' single-service' : ''}${isHost ? ' host-app' : ''}">
+			${service.editable ? enabledCheckbox(service.repositoryName, single ? undefined : service.displayName, service.enabled) : ''}
+			${single ? repoIcon : ''}
 			<div class="service-details">
-				<span class="service-name">${escapeHtml(service.displayName)}</span>
+				<span class="service-name">${escapeHtml(single ? service.repositoryName : service.displayName)}</span>
+				${single && service.displayName !== service.repositoryName ? `<span class="service-app-name">${escapeHtml(service.displayName)}</span>` : ''}
 				${isHost ? '<span class="service-host-label">Host</span>' : ''}
 				<span class="service-status ${service.pending ? 'needs-cloning' : running ? 'running' : ''}">${!service.repositoryEnabled ? 'Repository disabled' : !service.enabled ? 'Disabled' : service.pending ? 'Needs cloning' : running ? 'Running' : 'Stopped'}</span>
 			</div>
 			<div class="service-actions">${service.pending
 				? '<a class="service-button clone-service" href="command:lokalyft.setupRepositories">Clone to Run</a>'
 				: `${!service.enabled || !service.repositoryEnabled
-					? '<span class="service-button disabled" aria-disabled="true">Run</span>'
+					? `<span class="service-button icon-action run-service disabled" aria-disabled="true" aria-label="Run ${name}" title="Run ${name}">${runIcon}</span>`
 					: running
-					? `<a class="service-button run-service" href="${commandLink('lokalyft.rerunApp', service.name)}" aria-label="Rerun ${name}">&#9654; Rerun</a>`
-					: `<a class="service-button run-service" href="${commandLink('lokalyft.runApp', service.name)}" aria-label="Run ${name}">&#9654; Run</a>`}
+					? `<a class="service-button icon-action run-service" href="${commandLink('lokalyft.rerunApp', service.name)}" aria-label="Rerun ${name}" title="Rerun ${name}">${rerunIcon}</a>`
+					: `<a class="service-button icon-action run-service" href="${commandLink('lokalyft.runApp', service.name)}" aria-label="Run ${name}" title="Run ${name}">${runIcon}</a>`}
 				${running
-					? `<a class="service-button stop-service" href="${commandLink('lokalyft.stopApp', service.name)}" aria-label="Stop ${name}">&#9632; Stop</a>`
-					: '<span class="service-button disabled" aria-disabled="true">Stop</span>'}
+					? `<a class="service-button icon-action stop-service" href="${commandLink('lokalyft.stopApp', service.name)}" aria-label="Stop ${name}" title="Stop ${name}">${stopIcon}</a>`
+					: `<span class="service-button icon-action stop-service disabled" aria-disabled="true" aria-label="Stop ${name}" title="Stop ${name}">${stopIcon}</span>`}
 				${running ? `<a class="service-button service-terminal" href="${commandLink('lokalyft.showAppTerminal', service.name)}" aria-label="Show terminal for ${name}" title="Show terminal for ${name}">${terminalIcon}</a>` : ''}`}
-				${service.editable ? `<a class="service-button edit-service" href="${commandLink('lokalyft.editAppRunSettings', service.name)}" aria-label="Edit run settings for ${name}">Edit Run</a>` : ''}
+				${service.editable ? `<a class="service-button icon-action edit-service" href="${commandLink('lokalyft.editAppRunSettings', service.name)}" aria-label="Edit run settings for ${name}" title="Edit run settings for ${name}">${editIcon}</a>` : ''}
 			</div>
 		</li>`;
 	}).join('');
@@ -74,10 +81,12 @@ export function sidebarHtml(stylesheetUri: string, cspSource: string, clonedRepo
 			${repositoryList('Cloned Repositories', clonedRepositories, false)}
 			${repositoryList('Pending cloning', pendingRepositories, true)}
 		</section>
-		<details class="services-panel" aria-label="App Services" open>
+		<details class="services-panel" aria-label="App Services" open data-panel="services">
 			<summary class="services-header">
-				<h2>App Services <span>(${services.length})</span></h2>
-				<span class="service-status">${runningCount ? 'Active' : 'Idle'} &middot; ${runningCount}/${services.length} Running</span>
+				<div class="services-header-content">
+					<h2>App Services <span>(${services.length})</span></h2>
+					<span class="service-status">${runningCount ? 'Active' : 'Idle'} &middot; ${runningCount}/${services.length} Running</span>
+				</div>
 			</summary>
 			<div class="service-content">
 				<div class="service-actions all-actions">
@@ -85,13 +94,18 @@ export function sidebarHtml(stylesheetUri: string, cspSource: string, clonedRepo
 					${runningApps.size
 						? '<a class="service-button stop-service" href="command:lokalyft.stopApps">&#9632; Stop All</a>'
 						: '<span class="service-button disabled" aria-disabled="true">&#9632; Stop All</span>'}
-					<a class="service-button host-service" href="command:lokalyft.setHostApp">Set Host</a>
+					<span class="host-controls">
+						<a class="service-button host-service" href="command:lokalyft.setHostApp">${hostApp ? 'Change Host' : 'Set Host'}</a>
+						<button class="host-help" type="button" aria-label="About the host app" aria-describedby="host-hint">?</button>
+						<span class="host-hint" id="host-hint" role="tooltip">Optional: Choose a host app to open its URL in your browser when running apps.</span>
+					</span>
+					<button class="service-button icon-action expand-all-service" id="toggle-repositories" type="button" aria-label="Collapse All" title="Collapse All"${serviceGroups.some(group => group.appCount !== 1) ? '' : ' disabled'}><svg class="app-action-icon collapse-all-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 16V4h12M8 8h12v12H8zM11 14h6"/></svg><svg class="app-action-icon expand-all-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 16V4h12M8 8h12v12H8zM11 14h6m-3-3v6"/></svg></button>
 				</div>
-				${serviceGroups.length ? serviceGroups.map(group => `<section class="service-group">
-					<h3 class="service-group-title">${enabledCheckbox(group.name, undefined, group.enabled, group.partial)}${repoIcon}${escapeHtml(group.name)} <span class="service-group-count">(${group.appCount} ${group.appCount === 1 ? 'app' : 'apps'})</span>
-					</h3>
+				${serviceGroups.length ? serviceGroups.map(group => group.appCount === 1 ? `<ul class="service-list">${serviceRows(group.services, true)}</ul>` : `<details class="service-group" data-repository="${escapeHtml(group.name)}" open>
+					<summary class="service-group-title">${enabledCheckbox(group.name, undefined, group.enabled, group.partial)}${repoIcon}<span class="service-group-label"><span>${escapeHtml(group.name)}</span><span class="service-group-count">${group.selectedAppCount} / ${group.appCount} ${group.appCount === 1 ? 'app' : 'apps'} selected</span></span>
+					</summary>
 					<ul class="service-list">${serviceRows(group.services)}</ul>
-				</section>`).join('') : '<p class="services-empty">No app services configured.</p>'}
+				</details>`).join('') : '<p class="services-empty">No app services configured.</p>'}
 			</div>
 		</details>
 	</main>
@@ -135,11 +149,17 @@ function escapeHtml(text: string): string {
 }
 
 export function setupHtml(stylesheetUri: string, cspSource: string, logoUri: string, state: ConfigurationState): string {
+	const importAction = `<div class="import-action">
+		<a class="secondary-button" href="command:lokalyft.importConfiguration"><svg class="action-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7"/><path d="M13 3v6h6M12 12v7m-3-3 3 3 3-3M15 4l5 5"/></svg><span>Import configuration</span></a>
+		<button class="import-help" type="button" aria-label="About importing configuration" aria-describedby="import-hint">?</button>
+		<p id="import-hint" role="tooltip">Use a configuration shared by a teammate to get their list of repositories and apps, or restore your own backup.</p>
+	</div>`;
 	const content = state.kind === 'invalid' ? `
 		<section class="welcome" aria-labelledby="setup-title">
 			<h1 id="setup-title">Configuration needs attention</h1>
 			<p>${escapeHtml(state.message)}</p>
 			<a class="primary-button" href="command:lokalyft.openConfiguration">Open configuration</a>
+			${importAction}
 			<a class="secondary-link" href="command:lokalyft.showActions">Open Actions panel</a>
 		</section>` : `
 		<section class="welcome" aria-labelledby="setup-title">
@@ -163,10 +183,10 @@ export function setupHtml(stylesheetUri: string, cspSource: string, logoUri: str
 				</li>
 			</ol>
 			<div class="setup-actions">
-				<a class="primary-button" href="command:lokalyft.addRepository">Add repository <span aria-hidden="true">&#8594;</span></a>
-				<a class="secondary-button" href="command:lokalyft.findRepositories">Find Local Repositories</a>
-				<a class="secondary-link" href="command:lokalyft.openConfiguration">Open configuration</a>
-				<a class="secondary-link" href="command:lokalyft.showActions">Skip setup, open Actions</a>
+				<a class="primary-button" href="command:lokalyft.addRepository"><svg class="action-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>Add Repository</span><span class="action-trailing" aria-hidden="true">&#8594;</span></a>
+				<a class="secondary-button" href="command:lokalyft.findRepositories"><svg class="action-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 20V5a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v3"/><circle cx="16" cy="16" r="4"/><path d="m19 19 2 2"/></svg><span>Find Local Repositories</span></a>
+				${importAction}
+				<a class="secondary-link" href="command:lokalyft.openConfiguration"><svg class="action-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h7"/><path d="M13 3v6h6M13 3l6 6"/><circle cx="17" cy="17" r="3"/><path d="m19.2 19.2 1.8 1.8"/></svg><span>Open configuration</span></a>
 			</div>
 			<p class="setup-footer">You can update your configuration anytime from the Config menu.</p>
 		</section>`;
@@ -202,7 +222,7 @@ export class LokalyftSidebarProvider implements vscode.WebviewViewProvider {
 			enableScripts: true,
 			enableCommandUris: [
 				'lokalyft.addRepository', 'lokalyft.findRepositories', 'lokalyft.setupRepositories',
-				'lokalyft.openConfiguration', 'lokalyft.runApps', 'lokalyft.stopApps', 'lokalyft.showActions',
+				'lokalyft.openConfiguration', 'lokalyft.importConfiguration', 'lokalyft.runApps', 'lokalyft.stopApps', 'lokalyft.showActions',
 				'lokalyft.runApp', 'lokalyft.rerunApp', 'lokalyft.stopApp', 'lokalyft.showAppTerminal', 'lokalyft.setHostApp', 'lokalyft.clearHostApp',
 				'lokalyft.editAppRunSettings'
 			]

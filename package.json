@@ -33,7 +33,7 @@
       "lokalyft": [
         {
           "id": "lokalyft.actions",
-          "name": "Actions",
+          "name": "Lokalyft",
           "type": "webview",
           "icon": "resources/lokalyft.svg"
         }
@@ -70,40 +70,56 @@
         {
           "command": "lokalyft.openConfiguration",
           "group": "2_config@1"
+        },
+        {
+          "command": "lokalyft.downloadConfiguration",
+          "group": "2_config@2"
+        },
+        {
+          "command": "lokalyft.importConfiguration",
+          "group": "2_config@3"
         }
       ]
     },
     "commands": [
       {
         "command": "lokalyft.addRepository",
-        "title": "Lokalyft: Add Repository"
+        "title": "Add Repository"
       },
       {
         "command": "lokalyft.findRepositories",
-        "title": "Lokalyft: Find Local Repositories"
+        "title": "Find Local Repositories"
       },
       {
         "command": "lokalyft.openConfiguration",
-        "title": "Lokalyft: Open Configuration",
+        "title": "Open Configuration",
         "icon": "$(gear)"
       },
       {
+        "command": "lokalyft.downloadConfiguration",
+        "title": "Download Configuration"
+      },
+      {
+        "command": "lokalyft.importConfiguration",
+        "title": "Import Configuration"
+      },
+      {
         "command": "lokalyft.setupRepositories",
-        "title": "Lokalyft: Clone and Set Up Repositories"
+        "title": "Clone and Set Up Repositories"
       },
       {
         "command": "lokalyft.runApps",
-        "title": "Lokalyft: Run Apps",
+        "title": "Run Apps",
         "icon": "$(play)"
       },
       {
         "command": "lokalyft.stopApps",
-        "title": "Lokalyft: Stop Apps",
+        "title": "Stop Apps",
         "icon": "$(stop-circle)"
       },
       {
         "command": "lokalyft.setHostApp",
-        "title": "Lokalyft: Set Host App"
+        "title": "Set Host App"
       }
     ]
   },
