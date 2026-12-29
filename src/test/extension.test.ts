@@ -5,6 +5,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { promptFoundRepositories, promptRepository, selectRepositoryFolder } from '../addRepository';
+import { AppRun } from '../appLogs';
 import { promptAppRunSettings } from '../appRunSettings';
 import { downloadConfiguration, importConfiguration, promptHostApp } from '../extension';
 import { parseConfig } from '../repositories';
@@ -298,6 +299,279 @@ suite('Extension Test Suite', () => {
 		assert.ok(!hostHtml.includes('command:lokalyft.clearHostApp'));
 		assert.ok(html.includes('Needs cloning'));
 		assert.ok(html.includes('Clone to Run'));
+	});
+
+	test('renders each log analysis state from the design', () => {
+		const config = parseConfig(JSON.stringify({ repositories: [{
+			name: 'repo', mainBranch: 'main', url: 'source', packageManager: 'npm', apps: [{ name: 'web', directory: '.' }]
+		}] }));
+		const render = (run?: Partial<AppRun>, running = false) => sidebarHtml('style', 'source', [], [], config.repositories,
+			new Set(running ? ['repo/web'] : []), undefined, '',
+			new Map(run ? [['repo/web', {
+				logs: [], errors: 0, warnings: 0, severityCounts: { critical: 0, high: 0, medium: 0, low: 0 },
+				captured: false, incomplete: false, ...run
+			}]] : []));
+		const result = (errors: number, warnings: number, incomplete = false) => render({ errors, warnings, incomplete, captured: true });
+		for (const [errors, warnings, message] of [
+			[2, 5, 'Last analysis: 7 issues identified in build output'],
+			[1, 3, '1 build error, 3 warnings detected'],
+			[3, 0, '3 build errors detected; no warnings'],
+			[0, 1, 'No errors detected; 1 warning found'],
+			[0, 0, 'Clean run, no errors or warnings']
+		] as const) {
+			const html = result(errors, warnings);
+			assert.ok(html.includes(`</svg>${errors} Error${errors === 1 ? '' : 's'}</button>`));
+			assert.ok(html.includes(`</svg>${warnings} Warning${warnings === 1 ? '' : 's'}</button>`));
+			assert.ok(html.includes(`>${message}</span>`));
+			assert.strictEqual(html.includes('log-pill neutral'), !errors && !warnings);
+		}
+		assert.ok(!result(0, 0, true).includes('Clean run'));
+
+		const initial = render();
+		assert.ok(initial.includes('</svg>-- Errors</button>'));
+		assert.ok(initial.includes('</svg>-- Warnings</button>'));
+		assert.ok(initial.includes('No analysis run yet'));
+		assert.ok(!initial.includes('command:lokalyft.analyzeLogs'));
+		assert.match(initial, /class="analyze-button disabled"[^>]*>[\s\S]*?<\/svg>Refresh Logs<\/span>/);
+		assert.ok(!render({ captured: true }).includes('command:lokalyft.analyzeLogs'));
+		const running = render({ captured: true }, true);
+		assert.ok(running.includes('href="command:lokalyft.analyzeLogs?%5B%22repo%2Fweb%22%5D"'));
+		assert.match(running, /aria-label="Refresh logs for repo\/web">[\s\S]*?<\/svg>Refresh Logs<\/a>/);
+
+		const analyzing = render({ analyzing: true });
+		assert.ok(analyzing.includes('Refreshing...'));
+		assert.ok(analyzing.includes('Refreshing log report...'));
+
+		assert.ok(!analyzing.includes('command:lokalyft.analyzeLogs'));
+		assert.ok(render({}, true).includes('Analyzing...'));
+		assert.ok(render({}).includes('No output captured'));
+		assert.ok(render({ incomplete: true }, true).includes('Logs could not be captured'));
+	});
+
+	test('renders escaped log lines under their corresponding app', () => {
+		const config = parseConfig(JSON.stringify({ repositories: [{
+			name: 'repo', mainBranch: 'main', url: 'source', packageManager: 'npm',
+			apps: [{ name: 'web', directory: '.' }, { name: 'api', directory: '.' }]
+		}] }));
+		const html = sidebarHtml('style', 'source', [], [], config.repositories, new Set(['repo/web']), undefined, '', new Map<string, AppRun>([
+			['repo/web', {
+				errors: 3, warnings: 0, severityCounts: { critical: 2, high: 1, medium: 0, low: 0 },
+				captured: true, incomplete: false, logs: [
+					{ severity: 'high', message: 'error: <script>alert("x")</script>', capturedAt: 0, location: { file: 'src/<app>.ts', line: 42 } }
+				]
+			}],
+			['repo/api', {
+				errors: 2, warnings: 1, severityCounts: { critical: 1, high: 1, medium: 1, low: 1 },
+				captured: true, incomplete: false, logs: [
+					{ severity: 'low', message: 'LOW: api', capturedAt: 0 },
+					{ severity: 'medium', message: 'warning: api', capturedAt: 0 },
+					{ severity: 'high', message: 'error: api', capturedAt: 0 },
+					{ severity: 'critical', message: 'fatal: api', capturedAt: 0 }
+				]
+			}]
+		]));
+		const web = html.indexOf('data-log-app="repo/web"');
+		const api = html.indexOf('data-log-app="repo/api"');
+		assert.ok(web >= 0 && api > web);
+		assert.ok(html.slice(web, api).includes('error: &lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;'));
+		assert.match(html.slice(api), /fatal: api[\s\S]*error: api[\s\S]*warning: api[\s\S]*LOW: api/);
+		assert.match(html.slice(web, api), /Issues by severity[\s\S]*?Critical<\/strong> 2[\s\S]*?High<\/strong> 1[\s\S]*?Medium<\/strong> 0[\s\S]*?Low<\/strong> 0/);
+		assert.match(html.slice(web, api), /<button[^>]*data-severity="critical"[^>]* disabled>/);
+		assert.match(html.slice(web, api), /<button[^>]*data-severity="medium"[^>]* disabled>/);
+		assert.match(html.slice(web, api), /<button[^>]*data-severity="high"[^>]*aria-pressed="true"[^>]*><strong>High/);
+		assert.doesNotMatch(html.slice(web, api), /<button[^>]*data-severity="high"[^>]* disabled>/);
+		assert.match(html.slice(web, api), /<li class="app-log high"><strong>High<\/strong>/);
+		assert.ok(html.slice(web, api).includes('datetime="1970-01-01T00:00:00.000Z"'));
+		assert.ok(html.slice(web, api).includes('data-captured-at="0"'));
+		assert.ok(!html.slice(web, api).includes('Captured:'));
+		assert.ok(html.slice(web, api).includes('File: src/&lt;app&gt;.ts:42'));
+		assert.ok(html.slice(api).includes('File and line unavailable'));
+		assert.match(html.slice(web, api), /View log report \(1 recent issue\)/);
+		assert.match(html.slice(api), /<li class="app-log medium"><strong>Medium<\/strong>/);
+		assert.ok(!html.includes('<script>alert("x")</script>'));
+		assert.match(html.slice(0, web), /data-log-group="error"[^>]*aria-pressed="true"[^>]*>/);
+		assert.match(html.slice(0, web), /data-log-group="warning"[^>]* disabled>/);
+	});
+
+	test('error and warning controls expand reports and toggle matching severities', async () => {
+		const extension = vscode.extensions.getExtension('lokalyft.lokalyft');
+		assert.ok(extension);
+		const script = await readFile(path.join(extension.extensionPath, 'resources', 'sidebar.js'), 'utf8');
+		let state: { expandedLogs?: string[]; hiddenLogSeverities?: { app: string; severity: string }[] } = {};
+		const render = () => {
+			const logs = ['critical', 'high', 'medium', 'low'].map(severity => ({
+				hidden: false, classList: { contains: (value: string) => value === severity }
+			}));
+			const report = {
+				dataset: { logApp: 'repo/web' }, open: false, toggle: () => {},
+				addEventListener(_name: string, listener: () => void) { this.toggle = listener; },
+				previousElementSibling: { querySelectorAll: () => groupButtons },
+				querySelectorAll(selector: string) {
+					return selector === '.app-log' ? logs : severityButtons;
+				}
+			};
+			const severityButtons = ['critical', 'high', 'medium', 'low'].map(severity => ({
+				dataset: { severity }, disabled: false, pressed: '', click: () => {},
+				closest: () => report,
+				setAttribute(_name: string, value: string) { this.pressed = value; },
+				getAttribute: (): string => '',
+				addEventListener(_name: string, listener: () => void) { this.click = listener; }
+			}));
+			for (const button of severityButtons) {
+				button.getAttribute = () => button.pressed;
+			}
+			const groupButtons = ['error', 'warning'].map(logGroup => ({
+				dataset: { logGroup }, pressed: '', click: () => {},
+				closest: () => ({ nextElementSibling: report }),
+				setAttribute(_name: string, value: string) { this.pressed = value; },
+				addEventListener(_name: string, listener: () => void) { this.click = listener; }
+			}));
+			runInNewContext(script, {
+				acquireVsCodeApi: () => ({ getState: () => state, setState: (value: typeof state) => { state = value; } }),
+				document: {
+					getElementById: () => ({ dataset: {}, setAttribute: () => {}, addEventListener: () => {} }),
+					querySelectorAll: (selector: string) => selector === '[data-log-app]' ? [report]
+						: selector === '.severity-count[data-severity]' ? severityButtons
+						: selector === '.log-pill[data-log-group]' ? groupButtons : [],
+					addEventListener: () => {}
+				}
+			});
+			return { report, logs, severityButtons, groupButtons };
+		};
+		let { report, logs, severityButtons, groupButtons } = render();
+		groupButtons[0].click();
+		assert.equal(report.open, true);
+		assert.ok(state.expandedLogs?.includes('repo/web'));
+		report.toggle();
+		assert.deepEqual(logs.map(log => log.hidden), [false, false, false, false]);
+		groupButtons[0].click();
+		assert.deepEqual(logs.map(log => log.hidden), [true, true, false, false]);
+		assert.equal(groupButtons[0].pressed, 'false');
+		severityButtons[0].click();
+		assert.equal(groupButtons[0].pressed, 'mixed');
+		groupButtons[0].click();
+		assert.deepEqual(logs.map(log => log.hidden), [false, false, false, false]);
+		groupButtons[1].click();
+		assert.deepEqual(logs.map(log => log.hidden), [false, false, true, false]);
+		({ report, logs, severityButtons, groupButtons } = render());
+		assert.equal(report.open, true);
+		assert.equal(logs[2].hidden, true);
+		assert.equal(groupButtons[1].pressed, 'false');
+		report.open = false;
+		report.toggle();
+		groupButtons[1].click();
+		assert.equal(report.open, true);
+		assert.equal(logs[2].hidden, false);
+	});
+
+	test('filters logs by severity independently per app and preserves filters on refresh', async () => {
+		const extension = vscode.extensions.getExtension('lokalyft.lokalyft');
+		assert.ok(extension);
+		const script = await readFile(path.join(extension.extensionPath, 'resources', 'sidebar.js'), 'utf8');
+		let state: { hiddenLogSeverities?: { app: string; severity: string }[] } = {};
+		const render = () => {
+			const report = (app: string) => {
+				const logs = ['high', 'medium'].map(severity => ({
+					hidden: false, classList: { contains: (value: string) => value === severity }
+				}));
+				const element = {
+					dataset: { logApp: app },
+					querySelectorAll: () => logs
+				};
+				const buttons = ['high', 'medium'].map(severity => ({
+					dataset: { severity }, pressed: '', click: () => {},
+					closest: () => element,
+					setAttribute(_name: string, value: string) { this.pressed = value; },
+					addEventListener(_name: string, listener: () => void) { this.click = listener; }
+				}));
+				return { logs, buttons };
+			};
+			const web = report('repo/web');
+			const api = report('repo/api');
+			runInNewContext(script, {
+				acquireVsCodeApi: () => ({ getState: () => state, setState: (value: typeof state) => { state = value; } }),
+				document: {
+					getElementById: () => ({ dataset: {}, setAttribute: () => {}, addEventListener: () => {} }),
+					querySelectorAll: (selector: string) => selector === '.severity-count[data-severity]' ? [...web.buttons, ...api.buttons] : [],
+					addEventListener: () => {}
+				}
+			});
+			return { web, api };
+		};
+		let { web, api } = render();
+		assert.equal(web.buttons[0].pressed, 'true');
+		web.buttons[0].click();
+		assert.equal(web.buttons[0].pressed, 'false');
+		assert.equal(web.logs[0].hidden, true);
+		assert.equal(web.logs[1].hidden, false);
+		assert.equal(api.logs[0].hidden, false);
+		({ web, api } = render());
+		assert.equal(web.buttons[0].pressed, 'false');
+		assert.equal(web.logs[0].hidden, true);
+		assert.equal(api.logs[0].hidden, false);
+		web.buttons[0].click();
+		assert.equal(web.buttons[0].pressed, 'true');
+		assert.equal(web.logs[0].hidden, false);
+		assert.equal(state.hiddenLogSeverities?.length, 0);
+	});
+
+	test('updates relative capture times while the report is open', async () => {
+		const extension = vscode.extensions.getExtension('lokalyft.lokalyft');
+		assert.ok(extension);
+		const script = await readFile(path.join(extension.extensionPath, 'resources', 'sidebar.js'), 'utf8');
+		const time = { dataset: { capturedAt: '1000000' }, textContent: '' };
+		let now = 1000000;
+		let interval = 0;
+		let update: () => void = () => { throw new Error('No time update scheduled'); };
+		runInNewContext(script, {
+			acquireVsCodeApi: () => ({ getState: () => undefined }),
+			document: {
+				getElementById: () => ({ dataset: {}, setAttribute: () => {}, addEventListener: () => {} }),
+				querySelectorAll: (selector: string) => selector === 'time[data-captured-at]' ? [time] : [],
+				addEventListener: () => {}
+			},
+			Date: { now: () => now },
+			setInterval: (callback: () => void, delay: number) => { update = callback; interval = delay; }
+		});
+		assert.equal(interval, 60000);
+		assert.equal(time.textContent, 'just now');
+		for (const [elapsed, expected] of [
+			[59000, 'just now'],
+			[60000, '1 minute ago'],
+			[120000, '2 minutes ago'],
+			[3600000, '1 hour ago'],
+			[86400000, '1 day ago']
+		] as const) {
+			now = 1000000 + elapsed;
+			update();
+			assert.equal(time.textContent, expected);
+		}
+	});
+
+	test('preserves expanded app logs across sidebar refreshes', async () => {
+		const extension = vscode.extensions.getExtension('lokalyft.lokalyft');
+		assert.ok(extension);
+		const script = await readFile(path.join(extension.extensionPath, 'resources', 'sidebar.js'), 'utf8');
+		let state: { expandedLogs?: string[] } = {};
+		const render = () => {
+			const logs = {
+				dataset: { logApp: 'repo/web' }, open: false, toggle: () => {},
+				addEventListener(_name: string, listener: () => void) { this.toggle = listener; }
+			};
+			runInNewContext(script, {
+				acquireVsCodeApi: () => ({ getState: () => state, setState: (value: typeof state) => { state = value; } }),
+				document: {
+					getElementById: () => ({ dataset: {}, setAttribute: () => {}, addEventListener: () => {} }),
+					querySelectorAll: (selector: string) => selector === '[data-log-app]' ? [logs] : [],
+					addEventListener: () => {}
+				}
+			});
+			return logs;
+		};
+		const logs = render();
+		logs.open = true;
+		logs.toggle();
+		assert.strictEqual(render().open, true);
 	});
 
 	test('groups app services by repository, including pending discovery', () => {

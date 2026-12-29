@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { promptFoundRepositories, promptRepository, selectRepositoryFolder } from './addRepository';
 import { promptAppRunSettings } from './appRunSettings';
+import { AppLogParser, AppLogStore } from './appLogs';
 import { AppUrlParser, browserLaunchNames, BrowserLaunch } from './appUrls';
 import { ensureConfiguration } from './configuration';
 import { discoverRepository, findRepositories, withFoundRepositories } from './findRepositories';
@@ -195,6 +196,7 @@ export async function promptHostApp(
 export function activate(context: vscode.ExtensionContext) {
 	const output = vscode.window.createOutputChannel('Lokalyft');
 	const appTerminals = new Map<vscode.Terminal, AppTerminal>();
+	const appLogs = new AppLogStore();
 	context.subscriptions.push(output);
 	context.subscriptions.push(vscode.window.onDidCloseTerminal(terminal => {
 		const app = appTerminals.get(terminal);
@@ -230,8 +232,17 @@ export function activate(context: vscode.ExtensionContext) {
 			void sidebar.refresh();
 		}
 	}));
+	let logRefreshTimer: ReturnType<typeof setTimeout> | undefined;
+	// Each refresh redraws the sidebar, so limit how often noisy output can trigger one.
+	const scheduleLogRefresh = () => {
+		logRefreshTimer ??= setTimeout(() => {
+			logRefreshTimer = undefined;
+			void sidebar.refresh();
+		}, 1000);
+	};
 	context.subscriptions.push({
 		dispose: () => {
+			clearTimeout(logRefreshTimer);
 			for (const app of appTerminals.values()) {
 				if (app.timer) {
 					clearTimeout(app.timer);
@@ -255,7 +266,23 @@ export function activate(context: vscode.ExtensionContext) {
 	};
 
 	const sidebar = new LokalyftSidebarProvider(context.extensionUri, configurationUri,
-		() => new Set([...appTerminals.values()].filter(app => app.running).map(app => app.name)));
+		() => new Set([...appTerminals.values()].filter(app => app.running).map(app => app.name)),
+		() => appLogs.runs);
+	context.subscriptions.push(vscode.commands.registerCommand('lokalyft.analyzeLogs', async (name: unknown) => {
+		if (typeof name !== 'string' || !name) {
+			reportError(new Error('Invalid app name.'));
+			return;
+		}
+		try {
+			await appLogs.analyze(name, () => {
+				void sidebar.refresh();
+				// Keeps the progress state visible; counting the captured lines is instant.
+				return new Promise(resolve => setTimeout(resolve, 600));
+			});
+		} finally {
+			await sidebar.refresh();
+		}
+	}));
 	const configWatcher = vscode.workspace.createFileSystemWatcher(
 		new vscode.RelativePattern(context.globalStorageUri, '.lokalyft.config.json')
 	);
@@ -712,6 +739,7 @@ export function activate(context: vscode.ExtensionContext) {
 					if (rerun) {
 						await closeAppTerminals(appName);
 					}
+					const run = appLogs.start(appName);
 					const additional = additionalScripts(configuredApp);
 					const extraScripts = additional?.scripts ?? [];
 					const primarySequence: string[][] = [];
@@ -757,15 +785,33 @@ export function activate(context: vscode.ExtensionContext) {
 									const execution = integration.executeCommand(command, executionArgs);
 									app.execution = execution;
 									const parser = new AppUrlParser();
+									const logParser = new AppLogParser();
 									void (async () => {
 										for await (const chunk of execution.read()) {
+											if (appTerminals.get(terminal) === app) {
+												const entries = logParser.push(chunk);
+												if (!run.captured || entries.length) {
+													run.captured = true;
+													appLogs.add(run, entries);
+													scheduleLogRefresh();
+												}
+											}
 											const url = parser.push(chunk);
 											if (url && !app.url && app.running && appTerminals.has(terminal)) {
 												app.url = url;
 												app.browserLaunch?.update(app.name, url);
 											}
 										}
+										if (appTerminals.get(terminal) === app) {
+											const entries = logParser.finish();
+											if (entries.length) {
+												appLogs.add(run, entries);
+												scheduleLogRefresh();
+											}
+										}
 									})().catch(error => {
+										run.incomplete = true;
+										scheduleLogRefresh();
 										app.browserLaunch?.cancel();
 										reportError(error);
 									});
@@ -802,6 +848,8 @@ export function activate(context: vscode.ExtensionContext) {
 							app.integrationListener?.dispose();
 							app.integrationListener = undefined;
 							app.timer = undefined;
+							run.incomplete = true;
+							scheduleLogRefresh();
 							try {
 								terminal.sendText(`${command} ${terminalArgs.join(' ')}`);
 								onStarted?.();
@@ -810,7 +858,7 @@ export function activate(context: vscode.ExtensionContext) {
 									reportError(new Error(`${appName}: Shell integration is required to run the following scripts sequentially; they were not started.`));
 								}
 								app.browserLaunch?.cancel();
-								void vscode.window.showWarningMessage(`Lokalyft: Shell integration is unavailable for ${appName}; its URL cannot be tracked.`);
+								void vscode.window.showWarningMessage(`Lokalyft: Shell integration is unavailable for ${appName}; its URL and logs cannot be tracked.`);
 							} catch (error) {
 								app.running = false;
 								app.browserLaunch?.cancel();

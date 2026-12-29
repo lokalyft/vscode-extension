@@ -1,7 +1,11 @@
 import * as vscode from 'vscode';
+import { AppRun } from './appLogs';
 import { parseConfig, Repository } from './repositories';
 
-export function sidebarHtml(stylesheetUri: string, cspSource: string, clonedRepositories: string[] = [], pendingRepositories: string[] = [], repositories: Repository[] = [], runningApps: ReadonlySet<string> = new Set(), hostApp?: string, scriptUri = ''): string {
+export function sidebarHtml(stylesheetUri: string, cspSource: string, clonedRepositories: string[] = [], pendingRepositories: string[] = [], repositories: Repository[] = [], runningApps: ReadonlySet<string> = new Set(), hostApp?: string, scriptUri = '', runs: ReadonlyMap<string, AppRun> = new Map()): string {
+	const errorIcon = '<svg class="log-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m9 9 6 6m0-6-6 6"/></svg>';
+	const warningIcon = '<svg class="log-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4 2.5 20h19L12 4Zm0 6v4m0 3h.01"/></svg>';
+	const refreshIcon = '<svg class="log-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 6.7M20 4v7h-7"/></svg>';
 	const folderIcon = '<svg class="repository-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 19V5a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>';
 	const cloneIcon = '<svg class="repository-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>';
 	const repoIcon = '<svg class="repository-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4a2 2 0 0 1 2-2h12v17H7a2 2 0 0 1-2-2V4Zm0 13a2 2 0 0 1 2-2h12M9 19v3l3-1.5 3 1.5v-3"/></svg>';
@@ -37,6 +41,43 @@ export function sidebarHtml(stylesheetUri: string, cspSource: string, clonedRepo
 	const commandLink = (command: string, name: string) => `command:${command}?${encodeURIComponent(JSON.stringify([name]))}`;
 	const enabledCheckbox = (repository: string, app: string | undefined, enabled: boolean, partial = false) =>
 		`<input type="checkbox" class="enabled-checkbox" data-repository="${escapeHtml(repository)}"${app === undefined ? '' : ` data-app="${escapeHtml(app)}"`}${partial ? ' data-indeterminate="true"' : ''} aria-label="Enable ${app === undefined ? `repository ${escapeHtml(repository)}` : escapeHtml(`${repository}/${app}`)}"${enabled ? ' checked' : ''}>`;
+	const logAnalysis = (app: string) => {
+		const run = runs.get(app);
+		const analyzing = run?.analyzing || (runningApps.has(app) && run && !run.captured && !run.incomplete);
+		const result = run?.captured ? run : undefined;
+		const name = escapeHtml(app);
+		const clean = result && !result.errors && !result.warnings;
+		const severityLabels = ['critical', 'high', 'medium', 'low'] as const;
+		const rank = (severity: string) => [...severityLabels, 'info'].indexOf(severity);
+		const logs = analyzing ? [] : [...result?.logs ?? []].sort((a, b) => rank(a.severity) - rank(b.severity));
+		const pill = (level: 'error' | 'warning', count: number | undefined) =>
+			`<button type="button" class="log-pill ${clean ? 'neutral' : level}" data-log-group="${level}" aria-pressed="true" title="Toggle ${level} logs"${logs.some(log => level === 'error' ? log.severity === 'critical' || log.severity === 'high' : log.severity === 'medium') ? '' : ' disabled'}>${level === 'error' ? errorIcon : warningIcon}${count ?? '--'} ${level === 'error' ? 'Error' : 'Warning'}${count === 1 ? '' : 's'}</button>`;
+		const button = `${refreshIcon}Refresh Logs`;
+		const severityReport = severityLabels.map(severity =>
+			`<button type="button" class="severity-count ${severity}" data-severity="${severity}" aria-pressed="true" title="Toggle ${severity} logs"${logs.some(log => log.severity === severity) ? '' : ' disabled'}><strong>${severity[0].toUpperCase()}${severity.slice(1)}</strong> ${result?.severityCounts[severity] ?? '--'}</button>`
+		).join('');
+		return `<div class="log-analysis">
+				<span class="log-title">Log Analysis</span>
+				${analyzing
+					? `<span class="log-pill neutral"><span class="log-spinner" aria-hidden="true"></span>${run?.analyzing ? 'Refreshing...' : 'Analyzing...'}</span>`
+					: `${pill('error', result?.errors)}${pill('warning', result?.warnings)}`}
+				${analyzing || !runningApps.has(app)
+					? `<span class="analyze-button disabled" aria-disabled="true">${button}</span>`
+					: `<a class="analyze-button" href="${commandLink('lokalyft.analyzeLogs', app)}" aria-label="Refresh logs for ${name}">${button}</a>`}
+				<span class="log-message" role="status">${analyzing
+					? run?.analyzing ? 'Refreshing log report...' : 'Running log analysis on build output...'
+					: result
+						? analysisMessage(result)
+						: !run ? 'No analysis run yet &bull; Run the app to start'
+						: run.incomplete ? 'Logs could not be captured &bull; Check terminal shell integration'
+						: 'No output captured &bull; Run the app to analyze its logs'}</span>
+			</div>
+			${logs.length ? `<details class="app-logs" data-log-app="${name}">
+				<summary>View log report (${logs.length} recent ${logs.length === 1 ? 'issue' : 'issues'})</summary>
+				<div class="log-severity-report" aria-label="Issues by severity">${severityReport}</div>
+				<ul>${logs.map(log => `<li class="app-log ${log.severity}"><strong>${log.severity[0].toUpperCase()}${log.severity.slice(1)}</strong>${escapeHtml(log.message)}<div class="app-log-meta"><time data-captured-at="${log.capturedAt}" datetime="${new Date(log.capturedAt).toISOString()}">Calculating...</time> &bull; ${log.location ? `File: ${escapeHtml(log.location.file)}:${log.location.line}` : 'File and line unavailable'}</div></li>`).join('')}</ul>
+			</details>` : ''}`;
+	};
 	const serviceRows = (groupServices: typeof services, single = false) => groupServices.map(service => {
 		const running = !service.pending && runningApps.has(service.name);
 		const isHost = hostApp === service.name;
@@ -63,6 +104,7 @@ export function sidebarHtml(stylesheetUri: string, cspSource: string, clonedRepo
 				${running ? `<a class="service-button service-terminal" href="${commandLink('lokalyft.showAppTerminal', service.name)}" aria-label="Show terminal for ${name}" title="Show terminal for ${name}">${terminalIcon}</a>` : ''}`}
 				${service.editable ? `<a class="service-button icon-action edit-service" href="${commandLink('lokalyft.editAppRunSettings', service.name)}" aria-label="Edit run settings for ${name}" title="Edit run settings for ${name}">${editIcon}</a>` : ''}
 			</div>
+			${service.pending || !service.editable ? '' : logAnalysis(service.name)}
 		</li>`;
 	}).join('');
 	return `<!DOCTYPE html>
@@ -142,6 +184,19 @@ export function configurationState(contents: string): ConfigurationState {
 	}
 }
 
+function analysisMessage({ errors, warnings, incomplete }: AppRun): string {
+	const count = (total: number, noun: string) => `${total} ${noun}${total === 1 ? '' : 's'}`;
+	const partial = incomplete ? ' (some output was not captured)' : '';
+	if (!errors && !warnings) {
+		return `${incomplete ? 'No issues in captured output' : 'Clean run, no errors or warnings'}${partial}`;
+	}
+	const message = !warnings ? `${count(errors, 'build error')} detected; no warnings`
+		: !errors ? `No errors detected; ${count(warnings, 'warning')} found`
+		: errors === 1 ? `1 build error, ${count(warnings, 'warning')} detected`
+		: `Last analysis: ${errors + warnings} issues identified in build output`;
+	return `${message}${partial}`;
+}
+
 function escapeHtml(text: string): string {
 	return text.replace(/[&<>"']/g, character => ({
 		'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
@@ -211,7 +266,8 @@ export class LokalyftSidebarProvider implements vscode.WebviewViewProvider {
 	constructor(
 		private readonly extensionUri: vscode.Uri,
 		private readonly configurationUri: () => Promise<vscode.Uri>,
-		private readonly runningApps: () => ReadonlySet<string>
+		private readonly runningApps: () => ReadonlySet<string>,
+		private readonly runs: () => ReadonlyMap<string, AppRun> = () => new Map()
 	) {}
 
 	async resolveWebviewView(view: vscode.WebviewView): Promise<void> {
@@ -224,8 +280,7 @@ export class LokalyftSidebarProvider implements vscode.WebviewViewProvider {
 				'lokalyft.addRepository', 'lokalyft.findRepositories', 'lokalyft.setupRepositories',
 				'lokalyft.openConfiguration', 'lokalyft.importConfiguration', 'lokalyft.runApps', 'lokalyft.stopApps', 'lokalyft.showActions',
 				'lokalyft.runApp', 'lokalyft.rerunApp', 'lokalyft.stopApp', 'lokalyft.showAppTerminal', 'lokalyft.setHostApp', 'lokalyft.clearHostApp',
-				'lokalyft.editAppRunSettings'
-			]
+				'lokalyft.editAppRunSettings', 'lokalyft.analyzeLogs'			]
 		};
 		view.webview.onDidReceiveMessage(async (message: unknown) => {
 			if (typeof message !== 'object' || message === null || !('type' in message) || message.type !== 'setEnabled' ||
@@ -293,7 +348,8 @@ export class LokalyftSidebarProvider implements vscode.WebviewViewProvider {
 				state.kind === 'configured' ? state.repositories : [],
 				this.runningApps(),
 				state.kind === 'configured' ? state.hostApp : undefined,
-				script
+				script,
+				this.runs()
 			)
 			: setupHtml(stylesheet, view.webview.cspSource, logo, state);
 	}

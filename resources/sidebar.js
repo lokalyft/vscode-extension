@@ -3,8 +3,100 @@ const vscode = acquireVsCodeApi();
 const state = vscode.getState() ?? {};
 const collapsedRepositories = new Set(state.collapsedRepositories ?? []);
 const collapsedPanels = new Set(state.collapsedPanels ?? []);
+const expandedLogs = new Set(state.expandedLogs ?? []);
+let hiddenLogSeverities = state.hiddenLogSeverities ?? [];
 const groups = [...document.querySelectorAll('.service-group')];
 const toggleRepositories = document.getElementById('toggle-repositories');
+
+const captureTimes = document.querySelectorAll('time[data-captured-at]');
+if (captureTimes.length) {
+	const updateCaptureTimes = () => {
+		const now = Date.now();
+		for (const time of captureTimes) {
+			const seconds = Math.max(0, Math.floor((now - Number(time.dataset.capturedAt)) / 1000));
+			if (seconds < 60) {
+				time.textContent = 'just now';
+			} else {
+				const [value, unit] = seconds < 3600 ? [Math.floor(seconds / 60), 'minute']
+					: seconds < 86400 ? [Math.floor(seconds / 3600), 'hour']
+					: [Math.floor(seconds / 86400), 'day'];
+				time.textContent = `${value} ${unit}${value === 1 ? '' : 's'} ago`;
+			}
+		}
+	};
+	updateCaptureTimes();
+	setInterval(updateCaptureTimes, 60000);
+}
+
+for (const logs of document.querySelectorAll('[data-log-app]')) {
+	logs.open = expandedLogs.has(logs.dataset.logApp);
+	logs.addEventListener('toggle', () => {
+		if (logs.open) {
+			expandedLogs.add(logs.dataset.logApp);
+		} else {
+			expandedLogs.delete(logs.dataset.logApp);
+		}
+		vscode.setState({ ...vscode.getState(), expandedLogs: [...expandedLogs] });
+	});
+}
+
+function updateGroupButtons(report) {
+	const controls = report.previousElementSibling;
+	if (!controls) { return; }
+	for (const button of controls.querySelectorAll('.log-pill[data-log-group]')) {
+		const severities = button.dataset.logGroup === 'error' ? ['critical', 'high'] : ['medium'];
+		const available = severities.filter(severity =>
+			[...report.querySelectorAll('.app-log')].some(log => log.classList.contains(severity)));
+		const shown = available.filter(severity =>
+			!hiddenLogSeverities.some(filter => filter.app === report.dataset.logApp && filter.severity === severity)).length;
+		button.setAttribute('aria-pressed', shown === 0 ? 'false' : shown === available.length ? 'true' : 'mixed');
+	}
+}
+
+for (const button of document.querySelectorAll('.severity-count[data-severity]')) {
+	const report = button.closest('[data-log-app]');
+	const app = report.dataset.logApp;
+	const severity = button.dataset.severity;
+	const updateFilter = () => {
+		const hidden = hiddenLogSeverities.some(filter => filter.app === app && filter.severity === severity);
+		button.setAttribute('aria-pressed', String(!hidden));
+		for (const log of report.querySelectorAll('.app-log')) {
+			if (log.classList.contains(severity)) {
+				log.hidden = hidden;
+			}
+		}
+		updateGroupButtons(report);
+	};
+	updateFilter();
+	button.addEventListener('click', () => {
+		const hidden = hiddenLogSeverities.some(filter => filter.app === app && filter.severity === severity);
+		hiddenLogSeverities = hidden
+			? hiddenLogSeverities.filter(filter => filter.app !== app || filter.severity !== severity)
+			: [...hiddenLogSeverities, { app, severity }];
+		updateFilter();
+		vscode.setState({ ...vscode.getState(), hiddenLogSeverities });
+	});
+}
+
+for (const button of document.querySelectorAll('.log-pill[data-log-group]')) {
+	const report = button.closest('.log-analysis').nextElementSibling;
+	if (!report) { continue; }
+	const app = report.dataset.logApp;
+	const group = button.dataset.logGroup === 'error' ? ['critical', 'high'] : ['medium'];
+	button.addEventListener('click', () => {
+		const controls = [...report.querySelectorAll('.severity-count[data-severity]')]
+			.filter(control => !control.disabled && group.includes(control.dataset.severity));
+		const show = !report.open || controls.some(control => control.getAttribute('aria-pressed') === 'false');
+		report.open = true;
+		expandedLogs.add(app);
+		vscode.setState({ ...vscode.getState(), expandedLogs: [...expandedLogs] });
+		for (const control of controls) {
+			if ((control.getAttribute('aria-pressed') === 'true') !== show) {
+				control.click();
+			}
+		}
+	});
+}
 
 for (const panel of document.querySelectorAll('[data-panel]')) {
 	panel.open = !collapsedPanels.has(panel.dataset.panel);
