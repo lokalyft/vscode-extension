@@ -149,6 +149,45 @@ toggleRepositories.addEventListener('click', () => {
 	updateToggleRepositories();
 });
 
+const checksApp = document.getElementById('checks-app');
+const runChecksButton = document.getElementById('run-checks-button');
+if (checksApp && runChecksButton && typeof checksApp.value === 'string') {
+	checksApp.addEventListener('change', () => {
+		runChecksButton.href = `command:lokalyft.runChecks?${encodeURIComponent(JSON.stringify([checksApp.value]))}`;
+	});
+}
+
+const checkFilters = [...document.querySelectorAll('[data-check-filter]')];
+if (checkFilters.length) {
+	const checkGroups = [...document.querySelectorAll('[data-check-group]')];
+	const empty = document.querySelector('.checks-filter-empty');
+	const applyCheckFilter = filter => {
+		for (const button of checkFilters) {
+			button.setAttribute('aria-pressed', String(button.dataset.checkFilter === filter));
+		}
+		let visible = 0;
+		for (const group of checkGroups) {
+			let groupVisible = 0;
+			for (const issue of group.querySelectorAll('[data-check-severity]')) {
+				issue.hidden = filter !== 'all' && issue.dataset.checkSeverity !== filter;
+				if (!issue.hidden) { groupVisible++; }
+			}
+			group.hidden = groupVisible === 0;
+			visible += groupVisible;
+		}
+		if (empty) { empty.hidden = visible !== 0; }
+	};
+	const saved = vscode.getState()?.checkFilter;
+	applyCheckFilter(['all', 'error', 'warning'].includes(saved) ? saved : 'all');
+	for (const button of checkFilters) {
+		button.addEventListener('click', () => {
+			const filter = button.dataset.checkFilter;
+			applyCheckFilter(filter);
+			vscode.setState({ ...vscode.getState(), checkFilter: filter });
+		});
+	}
+}
+
 for (const checkbox of document.querySelectorAll('.enabled-checkbox[data-indeterminate="true"]')) {
 	checkbox.indeterminate = true;
 }

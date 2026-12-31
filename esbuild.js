@@ -1,4 +1,6 @@
 const esbuild = require("esbuild");
+const { rmSync } = require('node:fs');
+const { execFileSync } = require('node:child_process');
 
 const production = process.argv.includes('--production');
 const watch = process.argv.includes('--watch');
@@ -24,6 +26,11 @@ const esbuildProblemMatcherPlugin = {
 };
 
 async function main() {
+	rmSync('dist/check-tools', { recursive: true, force: true });
+	execFileSync('pnpm', ['deploy', '--prod', '--legacy', '--offline', '--ignore-scripts',
+		'--config.node-linker=hoisted', 'dist/check-tools'], { stdio: 'inherit', shell: process.platform === 'win32' });
+	rmSync('dist/check-tools/node_modules/.bin', { recursive: true, force: true });
+	rmSync('dist/check-tools/node_modules/.pnpm', { recursive: true, force: true });
 	const ctx = await esbuild.context({
 		entryPoints: [
 			'src/extension.ts'

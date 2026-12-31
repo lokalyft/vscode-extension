@@ -210,7 +210,7 @@ suite('Extension Test Suite', () => {
 	test('Actions view provides run and stop all controls', () => {
 		const html = sidebarHtml('vscode-resource:/sidebar.css', 'vscode-resource:');
 		assert.match(html, /<details class="services-panel" aria-label="App Services" open data-panel="services">[\s\S]*?<summary class="services-header">[\s\S]*?App Services[\s\S]*?<\/summary>[\s\S]*?class="service-content"[\s\S]*?Run All[\s\S]*?Stop All[\s\S]*?<\/details>/);
-		assert.match(html, /<div class="services-header-content">\s*<h2>App Services <span>\(0\)<\/span><\/h2>\s*<span class="service-status">Idle &middot; 0\/0 Running<\/span>\s*<\/div>/);
+		assert.match(html, /<div class="services-header-content">\s*<svg class="panel-header-icon"[^>]*aria-hidden="true">[\s\S]*?<\/svg><h2>App Services <span>\(0\)<\/span><\/h2>\s*<span class="service-status">Idle &middot; 0\/0 Running<\/span>\s*<\/div>/);
 		assert.match(html, /href="command:lokalyft.runApps"[^>]*>.*Run All<\/a>/);
 		assert.match(html, /<span class="service-button disabled" aria-disabled="true">.*Stop All<\/span>/);
 		assert.match(html, /<button class="service-button icon-action expand-all-service" id="toggle-repositories" type="button" aria-label="Collapse All" title="Collapse All" disabled><svg/);
@@ -589,12 +589,12 @@ suite('Extension Test Suite', () => {
 		if (state.kind !== 'configured') { return; }
 		const html = sidebarHtml('style', 'source', [], [], state.repositories, new Set(['second/web']));
 		const groups = [...html.matchAll(/<details class="service-group" data-repository="[^"]+" open>([\s\S]*?)<\/details>/g)].map(match => match[1]);
-		assert.strictEqual(groups.length, 3);
+		assert.strictEqual(groups.length, 4);
 		assert.match(groups[0], /<summary class="service-group-title">[\s\S]*?<\/svg><span class="service-group-label"><span>first<\/span><span class="service-group-count">2 \/ 2 apps selected<\/span><\/span>[\s\S]*?<\/summary>[\s\S]*?class="service-name">web<\/span>[\s\S]*?class="service-name">api<\/span>/);
 		assert.ok(groups[0].includes('command:lokalyft.runApp?%5B%22first%2Fweb%22%5D'));
-		assert.match(html, /<li class="service-row single-service">[\s\S]*?class="service-name">second<\/span>[\s\S]*?class="service-app-name">web<\/span>[\s\S]*?Running[\s\S]*?command:lokalyft.stopApp\?%5B%22second%2Fweb%22%5D[\s\S]*?<\/li>/);
-		assert.match(groups[1], /<span>pending<\/span><span class="service-group-count">0 \/ 0 apps selected<\/span>[\s\S]*?<\/summary>[\s\S]*?Apps awaiting discovery[\s\S]*?Needs cloning[\s\S]*?Clone to Run/);
-		assert.match(groups[2], /<span>empty<\/span><span class="service-group-count">0 \/ 0 apps selected<\/span>/);
+		assert.match(groups[1], /<span>second<\/span><span class="service-group-count">1 \/ 1 app selected<\/span>[\s\S]*?<\/summary>[\s\S]*?class="service-name">web<\/span>[\s\S]*?Running[\s\S]*?command:lokalyft.stopApp\?%5B%22second%2Fweb%22%5D/);
+		assert.match(groups[2], /<span>pending<\/span><span class="service-group-count">0 \/ 0 apps selected<\/span>[\s\S]*?<\/summary>[\s\S]*?Apps awaiting discovery[\s\S]*?Needs cloning[\s\S]*?Clone to Run/);
+		assert.match(groups[3], /<span>empty<\/span><span class="service-group-count">0 \/ 0 apps selected<\/span>/);
 		assert.ok(html.includes('Active &middot; 1/4 Running'));
 	});
 
@@ -628,8 +628,7 @@ suite('Extension Test Suite', () => {
 		const html = sidebarHtml('style', 'source', [], [], config.repositories);
 		assert.match(html, /data-repository="new" aria-label="Enable repository new" checked/);
 		assert.match(html, /data-repository="ready" aria-label="Enable repository ready" checked/);
-		assert.doesNotMatch(html, /data-repository="ready" data-app=/);
-		assert.match(html, /<li class="service-row single-service">\s*<input type="checkbox"[^>]*data-repository="ready"[^>]*>\s*<svg class="repository-icon"/);
+		assert.match(html, /data-repository="ready" data-app="web" aria-label="Enable ready\/web" checked/);
 	});
 
 	test('single-app rows preserve host, pending and disabled states', () => {
@@ -640,13 +639,13 @@ suite('Extension Test Suite', () => {
 			}] })).repositories, new Set(['repo/repo']), 'repo/repo'
 		);
 		const enabled = makeHtml(true, true);
-		assert.match(enabled, /<li class="service-row single-service host-app">/);
+		assert.match(enabled, /<li class="service-row host-app">/);
 		assert.match(enabled, /data-repository="repo" aria-label="Enable repository repo" checked/);
 		assert.doesNotMatch(enabled, /class="service-app-name"/);
 		assert.match(enabled, /class="service-host-label">Host/);
 		assert.match(enabled, /aria-label="Rerun repo\/repo"/);
-		assert.match(enabled, /id="toggle-repositories"[^>]* disabled>/);
-		assert.doesNotMatch(enabled, /<details class="service-group"/);
+		assert.doesNotMatch(enabled, /id="toggle-repositories"[^>]* disabled>/);
+		assert.match(enabled, /<details class="service-group" data-repository="repo" open>/);
 		for (const html of [makeHtml(false, true), makeHtml(true, false)]) {
 			assert.match(html, /data-repository="repo" aria-label="Enable repository repo">/);
 			assert.match(html, /class="service-button icon-action run-service disabled"/);
@@ -683,6 +682,35 @@ suite('Extension Test Suite', () => {
 		const repository = new Checkbox(true, { repository: 'repo' });
 		change({ target: repository });
 		assert.deepStrictEqual(JSON.parse(JSON.stringify(message)), { type: 'setEnabled', repository: 'repo', app: null, enabled: true });
+	});
+
+	test('selected Code Checks app updates the run command link', async () => {
+		const extension = vscode.extensions.getExtension('lokalyft.lokalyft');
+		assert.ok(extension);
+		const script = await readFile(path.join(extension.extensionPath, 'resources', 'sidebar.js'), 'utf8');
+		let selectionChanged: () => void = () => { throw new Error('No app selection listener'); };
+		const appSelect = {
+			value: 'repo/web',
+			addEventListener(_name: string, listener: () => void) { selectionChanged = listener; }
+		};
+		const runButton = { href: '' };
+		const toggleRepositories = {
+			dataset: {}, title: '',
+			setAttribute: () => {},
+			addEventListener: () => {}
+		};
+		runInNewContext(script, {
+			acquireVsCodeApi: () => ({ getState: () => undefined }),
+			document: {
+				getElementById: (id: string) => id === 'checks-app' ? appSelect
+					: id === 'run-checks-button' ? runButton : toggleRepositories,
+				querySelectorAll: () => [],
+				addEventListener: () => {}
+			}
+		});
+		appSelect.value = 'other/api';
+		selectionChanged();
+		assert.strictEqual(runButton.href, 'command:lokalyft.runChecks?%5B%22other%2Fapi%22%5D');
 	});
 
 	test('repository expansion state survives sidebar refreshes', async () => {
