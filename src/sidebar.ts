@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { CheckReport } from './appChecks';
 import { AppRun } from './appLogs';
+import { AuditReport, auditSeverities } from './dependencyAudit';
 import { parseConfig, Repository } from './repositories';
 
 export interface SidebarDiagnostic {
@@ -12,7 +13,7 @@ export interface SidebarDiagnostic {
 	fileKey?: string;
 }
 
-export function sidebarHtml(stylesheetUri: string, cspSource: string, clonedRepositories: string[] = [], pendingRepositories: string[] = [], repositories: Repository[] = [], runningApps: ReadonlySet<string> = new Set(), hostApp?: string, scriptUri = '', runs: ReadonlyMap<string, AppRun> = new Map(), checkReport?: CheckReport, diagnostics: SidebarDiagnostic[] = []): string {
+export function sidebarHtml(stylesheetUri: string, cspSource: string, clonedRepositories: string[] = [], pendingRepositories: string[] = [], repositories: Repository[] = [], runningApps: ReadonlySet<string> = new Set(), hostApp?: string, scriptUri = '', runs: ReadonlyMap<string, AppRun> = new Map(), checkReport?: CheckReport, diagnostics: SidebarDiagnostic[] = [], auditReport?: AuditReport): string {
 	const errorIcon = '<svg class="log-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m9 9 6 6m0-6-6 6"/></svg>';
 	const warningIcon = '<svg class="log-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4 2.5 20h19L12 4Zm0 6v4m0 3h.01"/></svg>';
 	const refreshIcon = '<svg class="log-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 6.7M20 4v7h-7"/></svg>';
@@ -23,6 +24,7 @@ export function sidebarHtml(stylesheetUri: string, cspSource: string, clonedRepo
 	const runIcon = '<svg class="app-action-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.8a1 1 0 0 1 1.5-.86l11 7.2a1 1 0 0 1 0 1.72l-11 7.2A1 1 0 0 1 7 19.2V4.8Z"/></svg>';
 	const servicesIcon = '<svg class="panel-header-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01M11 7h6M11 17h6"/></svg>';
 	const checksIcon = '<svg class="panel-header-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 4H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M8 20H5a2 2 0 0 1-2-2v-3m13 5h3a2 2 0 0 0 2-2v-3M8 9l2.2 2.2L8 14m4 0h2"/><circle cx="16.5" cy="16.5" r="3.5"/><path d="m19 19 2 2"/></svg>';
+	const shieldIcon = '<svg class="panel-header-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 6v5c0 5 3.4 8.5 8 10 4.6-1.5 8-5 8-10V6l-8-3Z"/><path d="m9 12 2 2 4-4"/></svg>';
 	const clockIcon = '<svg class="checks-empty-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>';
 	const fileIcon = '<svg class="checks-file-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3h9l5 5v13H5z"/><path d="M14 3v5h5"/></svg>';
 	const rerunIcon = '<svg class="app-action-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 6.7M20 4v7h-7"/></svg>';
@@ -60,6 +62,16 @@ export function sidebarHtml(stylesheetUri: string, cspSource: string, clonedRepo
 	}
 	const selectedCheckApp = checkApps.some(app => app.id === checkReport?.app)
 		? checkReport?.app : checkApps[0]?.id;
+	const selectedAuditApp = checkApps.some(app => app.id === auditReport?.app) ? auditReport?.app : checkApps[0]?.id;
+	const advisories = auditReport?.status === 'completed' ? auditReport.advisories : [];
+	const auditCounts = new Map(auditSeverities.map(severity => [severity, advisories.filter(item => item.severity === severity).length]));
+	const auditPaths = (item: typeof advisories[number]) => {
+		const locations = item.pathKind === 'locations';
+		const depth = (value: string) => locations ? (value.match(/(?:^|[/\\])node_modules(?=[/\\]|$)/g) ?? []).length : value.split('>').length;
+		const paths = [...item.paths].sort((a, b) => depth(a) - depth(b));
+		const row = (value: string) => `<p class="audit-path">${locations ? 'Installed path' : 'via dependency tree'}: ${escapeHtml(locations ? value : value.replace(/>/g, ' > '))}</p>`;
+		return paths.length ? `${row(paths[0])}${paths.length > 1 ? `<details class="audit-more-paths"><summary>Show ${paths.length - 1} more ${locations ? 'installed' : 'dependency'} ${paths.length === 2 ? 'path' : 'paths'}</summary>${paths.slice(1).map(row).join('')}</details>` : ''}` : '';
+	};
 	const issueGroups = new Map<string, SidebarDiagnostic[]>();
 	for (const diagnostic of diagnostics) {
 		const key = diagnostic.fileKey ?? diagnostic.file;
@@ -265,6 +277,41 @@ export function sidebarHtml(stylesheetUri: string, cspSource: string, clonedRepo
 				</div>
 			</div>
 		</details>
+		<details class="services-panel audit-panel" open data-panel="audit">
+			<summary class="services-header"><div class="services-header-content">${shieldIcon}<h2>Dependency Audit</h2>
+				${auditReport?.status === 'completed' ? `<span class="audit-badge${advisories.length ? ' has-issues' : ''}"><span class="status-dot"></span>${issueCount(advisories.length, 'vulnerability')}</span>` : ''}</div></summary>
+			<div class="audit-content">
+				<p class="audit-last-run">${auditReport ? `Last run: ${auditReport.packageManager} audit &bull; ${escapeHtml(auditReport.app)} &bull; <time data-captured-at="${auditReport.startedAt}" datetime="${new Date(auditReport.startedAt).toISOString()}">just now</time>` : 'No audit run yet.'}</p>
+				<div class="checks-app-row">
+					<label class="checks-app-label" for="audit-app">App</label>
+					<div class="checks-select-wrap">${folderIcon}
+						<select id="audit-app"${checkApps.length ? '' : ' disabled'} aria-label="App to audit">
+							${checkApps.length ? checkApps.map(app => `<option value="${escapeHtml(app.id)}"${app.id === selectedAuditApp ? ' selected' : ''}>${escapeHtml((checkAppNameCounts.get(app.app) ?? 0) > 1 ? app.id : app.app)}</option>`).join('') : '<option value="">No enabled apps</option>'}
+						</select><span class="checks-select-chevron" aria-hidden="true">&#9662;</span>
+					</div>
+				</div>
+				${selectedAuditApp && auditReport?.status !== 'running'
+					? `<a class="service-button run-service checks-run-button" id="run-audit-button" href="${commandLink('lokalyft.runAudit', selectedAuditApp)}">${runIcon}Run Audit</a>`
+					: `<span class="service-button run-service checks-run-button disabled" aria-disabled="true">${runIcon}${auditReport?.status === 'running' ? 'Running Audit...' : 'Run Audit'}</span>`}
+				${auditReport?.status === 'running' ? `<p role="status">Running ${auditReport.packageManager} audit...</p>`
+					: auditReport?.status === 'failed' ? `<p class="audit-error" role="alert">Audit failed: ${escapeHtml(auditReport.error ?? 'Unknown error')}</p>`
+					: auditReport?.status === 'completed' ? `
+					<div class="audit-scores" aria-label="Vulnerabilities by severity">${auditSeverities.filter(severity => severity !== 'info' || auditCounts.get(severity)).map(severity => {
+						const count = auditCounts.get(severity) ?? 0;
+						return `<div class="audit-score ${severity}"><strong>${severity}</strong><b>${count}</b><span>Vulnerabilities</span><progress max="${Math.max(advisories.length, 1)}" value="${count}" aria-label="${severity}: ${count}"></progress></div>`;
+					}).join('')}</div>
+					<div class="checks-issue-toolbar"><p class="checks-issue-count">Vulnerabilities (${advisories.length})</p>
+						${advisories.length ? `<div class="checks-filters audit-filters" role="group" aria-label="Filter vulnerabilities"><button type="button" data-audit-filter="all" aria-pressed="true">All (${advisories.length})</button>${auditSeverities.filter(severity => auditCounts.get(severity)).map(severity => `<button type="button" class="${severity}" data-audit-filter="${severity}" aria-pressed="false">${severity[0].toUpperCase() + severity.slice(1)} (${auditCounts.get(severity)})</button>`).join('')}</div>` : ''}</div>
+					${advisories.length ? `<div class="audit-list">${advisories.map(item => `<article class="audit-advisory" data-audit-severity="${item.severity}">
+						<div class="audit-advisory-heading"><span class="audit-severity ${item.severity}">${item.severity}</span><strong>${escapeHtml(item.name)}${item.versions.length ? ` @ ${escapeHtml(item.versions.join(', '))}` : ''}</strong>${item.patchedVersions && item.patchedVersions !== '<0.0.0' ? `<span class="audit-patched">Patched: ${escapeHtml(item.patchedVersions)}</span>` : ''}</div>
+						<p>${escapeHtml(item.title || 'Vulnerability details unavailable')} &mdash; ${escapeHtml(item.cves.length ? item.cves.join(', ') : item.references?.length ? item.references.join(', ') : 'Advisory identifier unavailable')}</p>
+						${item.affectedRange ? `<p class="audit-path">Affected versions: ${escapeHtml(item.affectedRange)}</p>` : ''}
+						${auditPaths(item)}
+						${item.recommendation ? `<p class="audit-recommendation">Recommendation: ${escapeHtml(item.recommendation)}</p>` : item.patchedVersions && item.patchedVersions !== '<0.0.0' ? `<p class="audit-recommendation">Recommendation: Use a patched version (${escapeHtml(item.patchedVersions)}).</p>` : ''}
+					</article>`).join('')}</div><p class="audit-filter-empty" hidden>No vulnerabilities match this filter.</p>` : '<p>No vulnerabilities found.</p>'}`
+					: ''}
+			</div>
+		</details>
 	</main>
 </body>
 </html>`;
@@ -384,7 +431,8 @@ export class LokalyftSidebarProvider implements vscode.WebviewViewProvider {
 		private readonly runningApps: () => ReadonlySet<string>,
 		private readonly runs: () => ReadonlyMap<string, AppRun> = () => new Map(),
 		private readonly checks: () => CheckReport | undefined = () => undefined,
-		private readonly checkResults: () => { uri: vscode.Uri; diagnostic: vscode.Diagnostic }[] = () => []
+		private readonly checkResults: () => { uri: vscode.Uri; diagnostic: vscode.Diagnostic }[] = () => [],
+		private readonly audit: () => AuditReport | undefined = () => undefined
 	) {}
 
 	async resolveWebviewView(view: vscode.WebviewView): Promise<void> {
@@ -397,7 +445,7 @@ export class LokalyftSidebarProvider implements vscode.WebviewViewProvider {
 				'lokalyft.addRepository', 'lokalyft.findRepositories', 'lokalyft.setupRepositories',
 				'lokalyft.openConfiguration', 'lokalyft.importConfiguration', 'lokalyft.runApps', 'lokalyft.stopApps', 'lokalyft.showActions',
 				'lokalyft.runApp', 'lokalyft.rerunApp', 'lokalyft.stopApp', 'lokalyft.showAppTerminal', 'lokalyft.setHostApp', 'lokalyft.clearHostApp',
-				'lokalyft.editAppRunSettings', 'lokalyft.analyzeLogs', 'lokalyft.runChecks'
+				'lokalyft.editAppRunSettings', 'lokalyft.analyzeLogs', 'lokalyft.runChecks', 'lokalyft.runAudit'
 			]
 		};
 		view.webview.onDidReceiveMessage(async (message: unknown) => {
@@ -480,7 +528,8 @@ export class LokalyftSidebarProvider implements vscode.WebviewViewProvider {
 				script,
 				this.runs(),
 				this.checks(),
-				issues
+				issues,
+				this.audit()
 			)
 			: setupHtml(stylesheet, view.webview.cspSource, logo, state);
 	}

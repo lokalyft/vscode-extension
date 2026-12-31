@@ -126,6 +126,10 @@
       {
         "command": "lokalyft.runChecks",
         "title": "Run Code Checks"
+      },
+      {
+        "command": "lokalyft.runAudit",
+        "title": "Run Dependency Audit"
       }
     ]
   },

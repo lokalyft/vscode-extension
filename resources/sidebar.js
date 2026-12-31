@@ -157,6 +157,39 @@ if (checksApp && runChecksButton && typeof checksApp.value === 'string') {
 	});
 }
 
+const auditApp = document.getElementById('audit-app');
+const runAuditButton = document.getElementById('run-audit-button');
+if (auditApp && runAuditButton && typeof auditApp.value === 'string') {
+	auditApp.addEventListener('change', () => {
+		runAuditButton.href = `command:lokalyft.runAudit?${encodeURIComponent(JSON.stringify([auditApp.value]))}`;
+	});
+}
+
+const auditFilters = [...document.querySelectorAll('[data-audit-filter]')];
+if (auditFilters.length) {
+	const items = [...document.querySelectorAll('[data-audit-severity]')];
+	const empty = document.querySelector('.audit-filter-empty');
+	const applyAuditFilter = filter => {
+		for (const button of auditFilters) {
+			button.setAttribute('aria-pressed', String(button.dataset.auditFilter === filter));
+		}
+		let visible = 0;
+		for (const item of items) {
+			item.hidden = filter !== 'all' && item.dataset.auditSeverity !== filter;
+			if (!item.hidden) { visible++; }
+		}
+		if (empty) { empty.hidden = visible !== 0; }
+	};
+	const saved = vscode.getState()?.auditFilter;
+	applyAuditFilter(auditFilters.some(button => button.dataset.auditFilter === saved) ? saved : 'all');
+	for (const button of auditFilters) {
+		button.addEventListener('click', () => {
+			applyAuditFilter(button.dataset.auditFilter);
+			vscode.setState({ ...vscode.getState(), auditFilter: button.dataset.auditFilter });
+		});
+	}
+}
+
 const checkFilters = [...document.querySelectorAll('[data-check-filter]')];
 if (checkFilters.length) {
 	const checkGroups = [...document.querySelectorAll('[data-check-group]')];

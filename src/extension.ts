@@ -9,6 +9,7 @@ import { AppChecks } from './appChecks';
 import { AppLogParser, AppLogStore } from './appLogs';
 import { AppUrlParser, browserLaunchNames, BrowserLaunch } from './appUrls';
 import { ensureConfiguration } from './configuration';
+import { DependencyAudit } from './dependencyAudit';
 import { discoverRepository, findRepositories, withFoundRepositories } from './findRepositories';
 import { additionalScripts, LokalyftConfig, parseConfig, pendingRepositories, runApps, scriptArgs, setupRepositories, validateAppRunCommand, withAddedRepository, withAppRunSettings, withClonedRepository, withEnabledState, withHostApp, withRepositoryDirectory } from './repositories';
 import { configurationState, LokalyftSidebarProvider } from './sidebar';
@@ -267,50 +268,63 @@ export function activate(context: vscode.ExtensionContext) {
 	};
 
 	const checks = new AppChecks(() => { void sidebar.refresh(); }, output, context.extensionPath);
+	const audit = new DependencyAudit(() => { void sidebar.refresh(); }, output);
 	const sidebar = new LokalyftSidebarProvider(context.extensionUri, configurationUri,
 		() => new Set([...appTerminals.values()].filter(app => app.running).map(app => app.name)),
-		() => appLogs.runs, () => checks.report, () => checks.results());
+		() => appLogs.runs, () => checks.report, () => checks.results(), () => audit.report);
 	context.subscriptions.push(checks);
 	let startingChecks = false;
-	context.subscriptions.push(vscode.commands.registerCommand('lokalyft.runChecks', async (requestedApp?: unknown) => {
-		if (startingChecks) { return; }
-		startingChecks = true;
+	let startingAudit = false;
+	const runAppCheck = async (kind: 'checks' | 'audit', requestedApp?: unknown) => {
+		if (kind === 'checks' ? startingChecks : startingAudit) {
+			reportError(new Error(`${kind === 'checks' ? 'Code checks are' : 'A dependency audit is'} already running.`));
+			return;
+		}
+		if (kind === 'checks') { startingChecks = true; } else { startingAudit = true; }
 		try {
 			if (vscode.workspace.workspaceFolders?.length && !vscode.workspace.isTrusted) {
-				throw new Error('Trust this workspace before running checks.');
+				throw new Error(`Trust this workspace before running ${kind}.`);
 			}
 			const uri = await configurationUri();
 			if (vscode.workspace.textDocuments.some(document => document.uri.toString() === uri.toString() && document.isDirty)) {
-				throw new Error('Save the Lokalyft configuration before running checks.');
+				throw new Error(`Save the Lokalyft configuration before running ${kind}.`);
 			}
 			const config = parseConfig(Buffer.from(await vscode.workspace.fs.readFile(uri)).toString('utf8'));
 			const repositories = config.repositories.filter(repository => !repository.pendingDiscovery && repository.enabled !== false);
 			const choices = repositories.flatMap(repository => repository.apps.filter(app => app.enabled !== false)
 				.map(app => ({ label: `${repository.name}/${app.name}`, repository, app })));
 			if (!choices.length) {
-				throw new Error('No enabled apps are available for checks.');
+				throw new Error(`No enabled apps are available for ${kind}.`);
 			}
 			if (requestedApp !== undefined && typeof requestedApp !== 'string') {
-				throw new Error('Invalid app selection for code checks.');
+				throw new Error(`Invalid app selection for ${kind}.`);
 			}
 			const selected = typeof requestedApp === 'string'
 				? choices.find(choice => choice.label === requestedApp)
-				: await vscode.window.showQuickPick(choices, { placeHolder: 'Select an app to check' });
+				: await vscode.window.showQuickPick(choices, { placeHolder: kind === 'audit' ? 'Select an app to audit' : 'Select an app to check' });
 			if (typeof requestedApp === 'string' && !selected) {
 				throw new Error('The selected app is no longer enabled. Refresh the sidebar and try again.');
 			}
 			if (!selected) { return; }
 			await runApps([{ ...selected.repository, apps: [selected.app] }], config.repositoryDirectory, async (_command, _args, cwd, repository) => {
-				const target = repository.directory ?? (config.repositoryDirectory ? path.join(config.repositoryDirectory, repository.name) : undefined);
-				if (!target) { throw new Error(`No folder configured for repository: ${repository.name}.`); }
-				await checks.run(selected.label, cwd, await realpath(target));
+				if (kind === 'audit') {
+					await audit.run(selected.label, cwd, repository.packageManager);
+				} else {
+					const target = repository.directory ?? (config.repositoryDirectory ? path.join(config.repositoryDirectory, repository.name) : undefined);
+					if (!target) { throw new Error(`No folder configured for repository: ${repository.name}.`); }
+					await checks.run(selected.label, cwd, await realpath(target));
+				}
 			});
 		} catch (error) {
 			reportError(error);
 		} finally {
-			startingChecks = false;
+			if (kind === 'checks') { startingChecks = false; } else { startingAudit = false; }
 		}
-	}));
+	};
+	context.subscriptions.push(
+		vscode.commands.registerCommand('lokalyft.runChecks', (requestedApp?: unknown) => runAppCheck('checks', requestedApp)),
+		vscode.commands.registerCommand('lokalyft.runAudit', (requestedApp?: unknown) => runAppCheck('audit', requestedApp))
+	);
 	context.subscriptions.push(vscode.commands.registerCommand('lokalyft.analyzeLogs', async (name: unknown) => {
 		if (typeof name !== 'string' || !name) {
 			reportError(new Error('Invalid app name.'));

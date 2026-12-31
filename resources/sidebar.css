@@ -156,6 +156,154 @@ main {
 	padding: 0;
 }
 
+.audit-content {
+	display: grid;
+	gap: 12px;
+	padding: 0 14px 14px;
+}
+
+.audit-content p {
+	margin: 10px 0 0;
+	overflow-wrap: anywhere;
+}
+
+.audit-last-run {
+	color: var(--vscode-descriptionForeground);
+}
+
+.audit-badge {
+	padding: 3px 9px;
+	border: 1px solid currentColor;
+	border-radius: 999px;
+	color: var(--vscode-gitDecoration-addedResourceForeground, #3fbf8b);
+	font-size: 0.9em;
+}
+
+.audit-badge.has-issues {
+	color: var(--vscode-errorForeground, #f16b73);
+	background: color-mix(in srgb, currentColor 12%, transparent);
+}
+
+.audit-scores {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 110px), 1fr));
+	gap: 8px;
+}
+
+.audit-score, .audit-severity {
+	--audit-color: var(--vscode-descriptionForeground);
+}
+
+.audit-score.critical, .audit-severity.critical, .audit-filters .critical {
+	--audit-color: var(--vscode-errorForeground, #f16b73);
+}
+
+.audit-score.high, .audit-severity.high, .audit-filters .high {
+	--audit-color: #e88762;
+}
+
+.audit-score.moderate, .audit-severity.moderate, .audit-filters .moderate {
+	--audit-color: var(--vscode-editorWarning-foreground, #d7a840);
+}
+
+.audit-score {
+	display: grid;
+	gap: 4px;
+	min-width: 0;
+	padding: 12px;
+	border: 1px solid color-mix(in srgb, var(--audit-color) 45%, transparent);
+	border-radius: 8px;
+	background: color-mix(in srgb, var(--audit-color) 12%, transparent);
+}
+
+.audit-score strong, .audit-severity {
+	color: var(--audit-color);
+	text-transform: uppercase;
+}
+
+.audit-score b {
+	color: var(--vscode-foreground);
+	font-size: 1.8em;
+}
+
+.audit-score span {
+	color: var(--vscode-descriptionForeground);
+}
+
+.audit-score progress {
+	width: 100%;
+	height: 6px;
+	accent-color: var(--audit-color);
+}
+
+.audit-filters button {
+	color: var(--audit-color, var(--vscode-foreground));
+}
+
+.audit-list {
+	display: grid;
+	gap: 8px;
+}
+
+.audit-advisory {
+	display: grid;
+	gap: 5px;
+	padding: 12px;
+	border: 1px solid var(--vscode-contrastBorder, var(--vscode-widget-border, var(--vscode-panel-border)));
+	border-radius: 8px;
+	background: var(--vscode-editor-background);
+	overflow-wrap: anywhere;
+}
+
+.audit-advisory-heading {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 7px;
+}
+
+.audit-patched {
+	margin-left: auto;
+}
+
+.audit-path, .audit-patched {
+	color: var(--vscode-descriptionForeground);
+}
+
+.audit-more-paths summary {
+	color: var(--vscode-textLink-foreground);
+	cursor: pointer;
+}
+
+.audit-more-paths summary:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+}
+
+.audit-more-paths .audit-path {
+	margin-top: 5px;
+}
+
+.audit-recommendation {
+	color: var(--vscode-gitDecoration-addedResourceForeground, #3fbf8b);
+}
+
+.audit-severity {
+	padding: 2px 6px;
+	border: 1px solid color-mix(in srgb, var(--audit-color) 50%, transparent);
+	border-radius: 5px;
+	background: color-mix(in srgb, var(--audit-color) 15%, transparent);
+	font-weight: 600;
+	font-size: 0.9em;
+}
+
+.audit-error {
+	color: var(--vscode-errorForeground);
+}
+
+.audit-advisory[hidden], .audit-filter-empty[hidden] {
+	display: none;
+}
+
 .checks-content p {
 	margin: 0;
 	color: var(--vscode-descriptionForeground);
