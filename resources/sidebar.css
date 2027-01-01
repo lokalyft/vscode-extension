@@ -1,13 +1,311 @@
 body {
+	--lokalyft-accent: var(--vscode-textLink-foreground);
+	--lokalyft-surface: var(--vscode-editorWidget-background);
+	--lokalyft-surface-raised: var(--vscode-editor-background);
+	--lokalyft-border: var(--vscode-contrastBorder, var(--vscode-widget-border, var(--vscode-panel-border)));
+	--lokalyft-hover: var(--vscode-list-hoverBackground);
+	--lokalyft-button: var(--vscode-button-background);
+	--lokalyft-button-disabled: var(--vscode-button-secondaryBackground);
+	--lokalyft-button-hover: var(--vscode-button-hoverBackground);
+	--lokalyft-button-foreground: var(--vscode-button-foreground);
+	--lokalyft-button-secondary: var(--vscode-button-secondaryBackground);
+	--lokalyft-button-secondary-hover: var(--vscode-button-secondaryHoverBackground);
+	--lokalyft-button-secondary-border: var(--vscode-button-secondaryBorder);
+	--lokalyft-button-secondary-foreground: var(--vscode-button-secondaryForeground);
 	padding: 12px;
 	color: var(--vscode-sideBar-foreground);
 	font-family: var(--vscode-font-family);
 	font-size: var(--vscode-font-size);
 }
 
+body.vscode-light {
+	--lokalyft-accent: #533de2;
+	--lokalyft-surface: color-mix(in srgb, var(--vscode-editorWidget-background) 96%, #705eff);
+	--lokalyft-surface-raised: color-mix(in srgb, var(--vscode-editor-background) 96%, #705eff);
+	--lokalyft-border: var(--vscode-contrastBorder, color-mix(in srgb, var(--vscode-widget-border, var(--vscode-panel-border)) 80%, #705eff));
+	--lokalyft-hover: color-mix(in srgb, var(--vscode-editorWidget-background) 91%, #705eff);
+	--lokalyft-button: #533de2;
+	--lokalyft-button-hover: #4331c5;
+	--lokalyft-button-foreground: #fff;
+	--lokalyft-button-secondary: #ffffff;
+	--lokalyft-button-secondary-hover: #f6f1ff;
+	--lokalyft-button-secondary-border: #c8c4d8;
+	--lokalyft-button-secondary-foreground: #1c1a24;
+}
+
+body.vscode-dark {
+	--lokalyft-accent: #c6bfff;
+	--lokalyft-surface: color-mix(in srgb, var(--vscode-editorWidget-background) 94%, #705eff);
+	--lokalyft-surface-raised: color-mix(in srgb, var(--vscode-editor-background) 95%, #705eff);
+	--lokalyft-border: var(--vscode-contrastBorder, color-mix(in srgb, var(--vscode-widget-border, var(--vscode-panel-border)) 80%, #705eff));
+	--lokalyft-hover: color-mix(in srgb, var(--vscode-editorWidget-background) 86%, #705eff);
+	--lokalyft-button: #533de2;
+	--lokalyft-button-hover: #4331c5;
+	--lokalyft-button-foreground: #fff;
+	--lokalyft-button-secondary: #ffffff;
+	--lokalyft-button-secondary-hover: #f6f1ff;
+	--lokalyft-button-secondary-border: #c8c4d8;
+	--lokalyft-button-secondary-foreground: #1c1a24;
+}
+
+body:has(> main > .view[data-view="services"]:not([hidden])),
+body:has(> main > .view[data-view="checks"]:not([hidden])),
+body:has(> main > .view[data-view="audit"]:not([hidden])),
+body:has(> main > .view[data-view="repositories"]:not([hidden])) {
+	padding: 0;
+}
+
 main {
 	display: grid;
 	gap: 12px;
+}
+
+.view,
+.view-tiles {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	align-content: start;
+	gap: 12px;
+}
+
+.view[hidden] {
+	display: none;
+}
+
+.view-tiles {
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+	gap: 8px;
+}
+
+.view-tile,
+.view-tile-shell {
+	display: grid;
+	align-content: start;
+	gap: 10px;
+	min-width: 0;
+	border: 1px solid var(--lokalyft-border);
+	border-radius: 14px;
+	color: var(--vscode-foreground);
+	background: var(--lokalyft-surface);
+}
+
+.view-tile {
+	width: 100%;
+	box-sizing: border-box;
+	padding: 16px;
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+
+.view-tile-shell {
+	position: relative;
+	gap: 0;
+}
+
+.view-tile-shell .view-tile {
+	border: 0;
+	background: transparent;
+	padding-bottom: 10px;
+}
+
+.view-tile-shell:has(.view-tile:hover),
+.view-tile:hover {
+	background: var(--lokalyft-hover);
+}
+
+.view-tile:focus-visible,
+.view-tile-host a:focus-visible,
+.back-button:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: 2px;
+}
+
+.view-tile-header {
+	position: relative;
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 10px;
+	padding-right: 22px;
+}
+
+.view-tile-header > strong {
+	flex: 1 1 80px;
+	min-width: 0;
+	max-width: 100%;
+	font-size: 1.1em;
+	overflow-wrap: normal;
+}
+
+.services-tile .view-tile-header {
+	padding-right: 60px;
+}
+
+.tile-service-action {
+	position: absolute;
+	top: 13px;
+	right: 38px;
+}
+
+.repositories-tile .panel-header-icon {
+	color: var(--vscode-gitDecoration-addedResourceForeground, #3fbf8b);
+}
+
+.services-tile .panel-header-icon {
+	color: var(--lokalyft-accent);
+}
+
+.checks-tile .panel-header-icon {
+	color: var(--lokalyft-accent);
+}
+
+.audit-tile .panel-header-icon {
+	color: var(--vscode-errorForeground, #f16b73);
+}
+
+.view-tile-badge {
+	box-sizing: border-box;
+	flex: 0 0 auto;
+	max-width: 100%;
+	padding: 3px 8px;
+	border-radius: 6px;
+	color: var(--title-badge-color, var(--vscode-descriptionForeground));
+	background: color-mix(in srgb, var(--title-badge-color, var(--vscode-descriptionForeground)) 18%, transparent);
+	overflow-wrap: anywhere;
+}
+
+.repositories-tile { --title-badge-color: var(--vscode-gitDecoration-addedResourceForeground, #3fbf8b); }
+.services-tile { --title-badge-color: var(--lokalyft-accent); }
+.checks-tile,
+.audit-tile { --title-badge-color: var(--vscode-descriptionForeground); }
+.checks-tile.has-result.good,
+.audit-tile.has-result.good { --title-badge-color: var(--vscode-gitDecoration-addedResourceForeground, #3fbf8b); }
+.checks-tile.has-result.warning,
+.audit-tile.has-result.warning { --title-badge-color: var(--vscode-editorWarning-foreground, #d7a840); }
+.checks-tile.has-result.error,
+.audit-tile.has-result.error { --title-badge-color: var(--vscode-errorForeground, #f16b73); }
+
+.view-tile-chevron {
+	position: absolute;
+	top: 0;
+	right: 0;
+	font-size: 1.3em;
+}
+
+.view-tile-chevron,
+.view-tile-stat > span,
+.view-tile-detail {
+	color: var(--vscode-descriptionForeground);
+}
+
+.view-tile-stats {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 110px), 1fr));
+	gap: 8px;
+}
+
+.repositories-tile .view-tile-stats {
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr));
+}
+
+.view-tile-stat {
+	display: grid;
+	align-content: start;
+	min-width: 0;
+	gap: 3px;
+	padding: 10px;
+	border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
+	border-radius: 8px;
+	overflow-wrap: anywhere;
+}
+
+.view-tile-stat b {
+	font-size: 1.8em;
+	line-height: 1;
+}
+
+.view-tile-stat.good {
+	--stat-color: var(--vscode-gitDecoration-addedResourceForeground, #3fbf8b);
+}
+
+.view-tile-stat.warning {
+	--stat-color: var(--vscode-editorWarning-foreground, #d7a840);
+}
+
+.view-tile-stat.error {
+	--stat-color: var(--vscode-errorForeground, #f16b73);
+}
+
+.view-tile-stat.app {
+	--stat-color: var(--lokalyft-accent);
+}
+
+.view-tile-stat.running {
+	--stat-color: var(--vscode-charts-blue, #3794ff);
+}
+
+.view-tile-stat.tool {
+	--stat-color: var(--tool-color);
+}
+
+.view-tile-stat.good,
+.view-tile-stat.warning,
+.view-tile-stat.error,
+.view-tile-stat.app,
+.view-tile-stat.running,
+.view-tile-stat.tool {
+	border-color: color-mix(in srgb, var(--stat-color) 45%, transparent);
+	background: color-mix(in srgb, var(--stat-color) 15%, transparent);
+}
+
+.view-tile-stat b {
+	color: var(--stat-color, var(--vscode-foreground));
+}
+
+.view-tile-stat progress {
+	width: 100%;
+	height: 7px;
+	margin-top: 5px;
+	accent-color: var(--stat-color);
+}
+
+.view-tile-stat-detail {
+	font-size: 0.9em;
+}
+
+.view-tile-detail {
+	overflow-wrap: anywhere;
+}
+
+.view-tile-host {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px;
+	padding: 0 16px 16px;
+	overflow-wrap: anywhere;
+}
+
+.view-tile-host a {
+	padding: 3px 8px;
+	border-radius: 5px;
+	text-decoration: none;
+}
+
+.back-button {
+	justify-self: start;
+	padding: 4px 8px;
+	border: 0;
+	border-radius: 4px;
+	color: var(--lokalyft-accent);
+	background: transparent;
+	font: inherit;
+	cursor: pointer;
+}
+
+.back-button:hover {
+	background: var(--vscode-toolbar-hoverBackground);
 }
 
 .repository-counts {
@@ -20,9 +318,7 @@ main {
 .repository-panel {
 	min-width: 0;
 	overflow: hidden;
-	border: 1px solid var(--vscode-contrastBorder, var(--vscode-widget-border, var(--vscode-panel-border)));
-	border-radius: 8px;
-	background: var(--vscode-editorWidget-background);
+	background: var(--lokalyft-surface);
 }
 
 .repository-panel summary {
@@ -145,9 +441,7 @@ main {
 
 .services-panel {
 	overflow: hidden;
-	border: 1px solid var(--vscode-contrastBorder, var(--vscode-widget-border, var(--vscode-panel-border)));
-	border-radius: 8px;
-	background: var(--vscode-editorWidget-background);
+	background: var(--lokalyft-surface);
 }
 
 .checks-content {
@@ -159,11 +453,21 @@ main {
 .audit-content {
 	display: grid;
 	gap: 12px;
-	padding: 0 14px 14px;
+}
+
+.audit-form {
+	display: grid;
+	gap: 12px;
+	min-width: 0;
+	padding: 14px;
+}
+
+.audit-home-form {
+	padding: 14px;
 }
 
 .audit-content p {
-	margin: 10px 0 0;
+	margin: 0;
 	overflow-wrap: anywhere;
 }
 
@@ -465,9 +769,9 @@ main {
 
 .checks-run-summary {
 	padding: 12px;
-	border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
+	border: 1px solid var(--lokalyft-border);
 	border-radius: 8px;
-	background: var(--vscode-editor-background);
+	background: var(--lokalyft-surface-raised);
 }
 
 .checks-run-summary > div {
@@ -498,9 +802,9 @@ main {
 	gap: 8px;
 	min-width: 0;
 	padding: 12px;
-	border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
+	border: 1px solid var(--lokalyft-border);
 	border-radius: 8px;
-	background: var(--vscode-editor-background);
+	background: var(--lokalyft-surface-raised);
 }
 
 .checks-score-label,
@@ -787,9 +1091,7 @@ main {
 
 .services-header {
 	flex-wrap: nowrap;
-	background: var(--vscode-sideBarSectionHeader-background, var(--vscode-editorWidget-background));
-	cursor: pointer;
-	list-style: none;
+	background: var(--lokalyft-surface-raised);
 }
 
 .services-header-content {
@@ -805,28 +1107,6 @@ main {
 	max-width: 100%;
 	overflow-wrap: anywhere;
 	white-space: normal;
-}
-
-.services-header::-webkit-details-marker {
-	display: none;
-}
-
-.services-header::after {
-	flex: none;
-	margin-left: auto;
-	color: var(--vscode-descriptionForeground);
-	content: '\203A';
-	font-size: 1.3em;
-	line-height: 1;
-}
-
-.services-panel[open] .services-header::after {
-	transform: rotate(90deg);
-}
-
-.services-header:focus-visible {
-	outline: 1px solid var(--vscode-focusBorder);
-	outline-offset: -2px;
 }
 
 .services-header h2 {
@@ -940,7 +1220,7 @@ main {
 	padding: 8px 12px;
 	border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
 	border-radius: 8px;
-	background: var(--vscode-editor-background);
+	background: var(--lokalyft-surface-raised);
 }
 
 .log-title {
@@ -1177,6 +1457,92 @@ a.analyze-button:hover {
 	margin-left: auto;
 }
 
+.service-logs {
+	display: grid;
+	flex-basis: 100%;
+	grid-template-columns: minmax(0, 1fr);
+	gap: 8px;
+	min-width: 0;
+}
+
+.service-logs[hidden] {
+	display: none;
+}
+
+.log-toggle {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	padding: 0;
+	border: 0;
+	border-radius: 6px;
+	color: var(--vscode-descriptionForeground);
+	background: transparent;
+	font: inherit;
+	cursor: pointer;
+}
+
+.log-toggle:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: 3px;
+}
+
+.log-toggle-count {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	padding: 4px 9px;
+	border: 1px solid color-mix(in srgb, currentColor 35%, transparent);
+	border-radius: 999px;
+	background: color-mix(in srgb, currentColor 15%, transparent);
+	font-weight: 600;
+	white-space: nowrap;
+}
+
+.log-toggle-count.error {
+	color: var(--vscode-errorForeground, #f16b73);
+}
+
+.log-toggle-count.warning {
+	color: var(--vscode-editorWarning-foreground, #d7a840);
+}
+
+.log-toggle-chevron {
+	width: 14px;
+	height: 14px;
+	flex: none;
+}
+
+.log-toggle[aria-expanded="true"] .log-toggle-chevron {
+	transform: rotate(180deg);
+}
+
+.service-search {
+	padding: 10px 14px 0;
+}
+
+.service-search input {
+	box-sizing: border-box;
+	width: 100%;
+	padding: 6px 10px;
+	border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, var(--vscode-panel-border)));
+	border-radius: 6px;
+	color: var(--vscode-input-foreground, var(--vscode-foreground));
+	background: var(--vscode-input-background, var(--vscode-editorWidget-background));
+	font: inherit;
+}
+
+.service-search input:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: -1px;
+}
+
+.service-row[hidden],
+.service-group[hidden],
+.services-empty[hidden] {
+	display: none;
+}
+
 .all-actions {
 	position: relative;
 	padding: 10px 52px 10px 14px;
@@ -1194,6 +1560,10 @@ a.analyze-button:hover {
 	white-space: nowrap;
 }
 
+.host-service {
+	padding: 6px 10px !important;
+}
+
 .service-button.icon-action {
 	box-sizing: border-box;
 	width: 30px;
@@ -1208,12 +1578,12 @@ a.analyze-button:hover {
 }
 
 .run-service {
-	background: #087652;
-	color: #fff;
+	background: var(--lokalyft-button);
+	color: var(--lokalyft-button-foreground);
 }
 
 .run-service:hover {
-	background: #096343;
+	background: var(--lokalyft-button-hover);
 }
 
 .stop-service {
@@ -1229,15 +1599,6 @@ a.analyze-button:hover {
 .clone-service {
 	border-color: var(--vscode-textLink-foreground);
 	color: var(--vscode-textLink-foreground);
-}
-
-.host-service {
-	border-color: var(--vscode-textLink-foreground);
-	color: var(--vscode-textLink-foreground);
-}
-
-.host-service:hover {
-	background: var(--vscode-list-hoverBackground);
 }
 
 .host-controls {
@@ -1311,7 +1672,7 @@ a.analyze-button:hover {
 .enabled-checkbox {
 	flex: none;
 	margin: 0;
-	accent-color: var(--vscode-button-background);
+	accent-color: var(--lokalyft-button);
 	cursor: pointer;
 }
 
@@ -1323,6 +1684,7 @@ a.analyze-button:hover {
 .service-button.disabled {
 	border-color: var(--vscode-widget-border, var(--vscode-panel-border));
 	color: var(--vscode-disabledForeground);
+	background: var(--lokalyft-button-disabled);
 }
 
 .service-terminal,
@@ -1388,16 +1750,21 @@ a.analyze-button:hover {
 .brand-mark {
 	display: grid;
 	place-items: center;
+	grid-template-columns: minmax(0, 1fr);
+	grid-template-rows: minmax(0, 1fr);
 	width: 58px;
 	height: 58px;
 	margin-bottom: 4px;
+	overflow: hidden;
 	border-radius: 16px;
-	background: linear-gradient(135deg, var(--vscode-textLink-foreground), var(--vscode-button-background));
+	background: #fff;
 }
 
 .brand-mark img {
-	width: 38px;
-	height: 38px;
+	width: 100px;
+	height: 100px;
+	max-width: none;
+	max-height: none;
 }
 
 .welcome h1 {
@@ -1422,9 +1789,9 @@ a.analyze-button:hover {
 	overflow: hidden;
 	list-style: none;
 	text-align: left;
-	border: 1px solid var(--vscode-contrastBorder, var(--vscode-widget-border, var(--vscode-panel-border)));
-	border-radius: 6px;
-	background: var(--vscode-editorWidget-background);
+	border: 1px solid var(--lokalyft-border);
+	border-radius: 14px;
+	background: var(--lokalyft-surface);
 }
 
 .setup-step {
@@ -1439,7 +1806,7 @@ a.analyze-button:hover {
 }
 
 .setup-step.current {
-	background: var(--vscode-list-hoverBackground);
+	background: var(--lokalyft-hover);
 }
 
 .setup-step strong {
@@ -1460,8 +1827,8 @@ a.analyze-button:hover {
 }
 
 .current .step-number {
-	background: var(--vscode-button-background);
-	color: var(--vscode-button-foreground);
+	background: var(--lokalyft-button);
+	color: var(--lokalyft-button-foreground);
 }
 
 .setup-actions {
@@ -1469,9 +1836,9 @@ a.analyze-button:hover {
 	justify-items: stretch;
 	gap: 10px;
 	padding: 12px;
-	border: 1px solid var(--vscode-contrastBorder, var(--vscode-widget-border, var(--vscode-panel-border)));
-	border-radius: 8px;
-	background: var(--vscode-editorWidget-background);
+	border: 1px solid var(--lokalyft-border);
+	border-radius: 14px;
+	background: var(--lokalyft-surface);
 }
 
 .setup-actions > .primary-button,
@@ -1593,22 +1960,22 @@ a.analyze-button:hover {
 }
 
 .primary-button {
-	background: var(--vscode-button-background);
-	color: var(--vscode-button-foreground);
+	background: var(--lokalyft-button);
+	color: var(--lokalyft-button-foreground);
 }
 
 .primary-button:hover {
-	background: var(--vscode-button-hoverBackground);
+	background: var(--lokalyft-button-hover);
 }
 
 .secondary-button {
-	background: var(--vscode-button-secondaryBackground);
-	border: 1px solid var(--vscode-contrastBorder, var(--vscode-button-border, var(--vscode-button-secondaryForeground)));
-	color: var(--vscode-button-secondaryForeground);
+	background: var(--lokalyft-button-secondary);
+	border: 1px solid var(--lokalyft-button-secondary-border);
+	color: var(--lokalyft-button-secondary-foreground);
 }
 
 .secondary-button:hover {
-	background: var(--vscode-button-secondaryHoverBackground);
+	background: var(--lokalyft-button-secondary-hover);
 }
 
 .secondary-link {

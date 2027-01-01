@@ -209,7 +209,7 @@ suite('Extension Test Suite', () => {
 
 	test('Actions view provides run and stop all controls', () => {
 		const html = sidebarHtml('vscode-resource:/sidebar.css', 'vscode-resource:');
-		assert.match(html, /<details class="services-panel" aria-label="App Services" open data-panel="services">[\s\S]*?<summary class="services-header">[\s\S]*?App Services[\s\S]*?<\/summary>[\s\S]*?class="service-content"[\s\S]*?Run All[\s\S]*?Stop All[\s\S]*?<\/details>/);
+		assert.match(html, /<section class="view" data-view="services" aria-label="App Services" hidden>\s*<button[^>]*data-open-view="home">[\s\S]*?Back<\/button>[\s\S]*?class="service-content"[\s\S]*?Run All[\s\S]*?Stop All[\s\S]*?<\/section>/);
 		assert.match(html, /<div class="services-header-content">\s*<svg class="panel-header-icon"[^>]*aria-hidden="true">[\s\S]*?<\/svg><h2>App Services <span>\(0\)<\/span><\/h2>\s*<span class="service-status">Idle &middot; 0\/0 Running<\/span>\s*<\/div>/);
 		assert.match(html, /href="command:lokalyft.runApps"[^>]*>.*Run All<\/a>/);
 		assert.match(html, /<span class="service-button disabled" aria-disabled="true">.*Stop All<\/span>/);
@@ -218,6 +218,38 @@ suite('Extension Test Suite', () => {
 		assert.ok(html.includes('No app services configured.'));
 		const active = sidebarHtml('style', 'source', [], [], [], new Set(['repo/web']));
 		assert.match(active, /href="command:lokalyft.stopApps"[^>]*>.*Stop All<\/a>/);
+		assert.match(active, /<\/button>\s*<a class="service-button icon-action stop-service tile-service-action" href="command:lokalyft.stopApps" aria-label="Stop All" title="Stop All"><svg/);
+	});
+
+	test('main view tiles summarize each section', () => {
+		const empty = sidebarHtml('style', 'source');
+		assert.match(empty, /data-open-view="services">[\s\S]*?<\/button>\s*<a class="service-button icon-action run-service tile-service-action" href="command:lokalyft.runApps" aria-label="Run All" title="Run All"><svg/);
+		const repositoryTile = (html: string) => {
+			const match = /<button[^>]*data-open-view="repositories">[\s\S]*?<\/button>/.exec(html);
+			assert.ok(match);
+			return match[0];
+		};
+		assert.doesNotMatch(repositoryTile(empty), /view-tile-stats/);
+		const withPending = repositoryTile(sidebarHtml('style', 'source', ['ready'], ['new']));
+		assert.doesNotMatch(withPending, /view-tile-stats/);
+		assert.match(withPending, /1 cloned &bull; 1 pending/);
+		assert.match(withPending, /1 awaiting cloning &bull; 1 repository ready to use/);
+		assert.match(empty, /<b>--<\/b> <span>Log errors<\/span>/);
+		assert.doesNotMatch(empty, /view-tile-detail">No checks run yet</);
+		assert.doesNotMatch(empty, /view-tile-detail">No audit run yet</);
+		assert.match(empty, /class="view-tile checks-tile"/);
+		assert.match(empty, /class="view-tile audit-tile"/);
+		const html = sidebarHtml('style', 'source', [], [], [], new Set(), undefined, '', new Map(),
+			{ app: 'repo/web', checks: [{ name: 'ESLint', status: 'Completed', score: { earned: 1, total: 3 } }] }, [],
+			{ app: 'repo/web', packageManager: 'pnpm', startedAt: 0, status: 'completed', advisories: [
+				{ name: 'dep', severity: 'high', title: '', versions: [], paths: [], cves: [] }
+			] });
+		assert.match(html, /class="view-tile checks-tile has-result good"/);
+		assert.match(html, /class="view-tile audit-tile has-result error"/);
+		assert.match(html, /view-tile-stat tool eslint"><b>33\.33%<\/b> <span>ESLint<\/span><progress max="3" value="1" aria-label="ESLint: 33\.33%"/);
+		assert.match(html, /view-tile-stat error"><b>1<\/b> <span>High<\/span>/);
+		assert.match(html, /view-tile-detail">repo\/web &bull; pnpm &bull; <time/);
+		assert.match(empty, /href="command:lokalyft.setHostApp">Configure Host<\/a>/);
 	});
 
 	test('distinguishes empty, configured and invalid configurations', () => {
@@ -255,9 +287,7 @@ suite('Extension Test Suite', () => {
 		assert.match(panels[1][2], /class="repository-name">new<\/span><span class="repository-status">Pending/);
 		assert.match(panels[1][2], /href="command:lokalyft.setupRepositories"[\s\S]*?Clone Pending<\/a>/);
 		assert.ok(!panels[0][2].includes('command:lokalyft.setupRepositories'));
-		const emptyPending = sidebarHtml('style', 'source', ['ready']);
-		assert.match(emptyPending, /class="repository-panel pending" open data-panel="pending">[\s\S]*?Pending cloning[\s\S]*?<p>No repositories<\/p>/);
-		assert.ok(!emptyPending.includes('command:lokalyft.setupRepositories'));
+		assert.ok(!sidebarHtml('style', 'source', ['ready']).includes('Pending cloning'));
 		assert.ok(sidebarHtml('style', 'source', ['<repo>']).includes('class="repository-name">&lt;repo&gt;</span>'));
 	});
 
@@ -693,7 +723,13 @@ suite('Extension Test Suite', () => {
 			value: 'repo/web',
 			addEventListener(_name: string, listener: () => void) { selectionChanged = listener; }
 		};
+		let homeSelectionChanged = () => {};
+		const homeAppSelect = {
+			value: 'repo/web',
+			addEventListener(_name: string, listener: () => void) { homeSelectionChanged = listener; }
+		};
 		const runButton = { href: '' };
+		const homeRunButton = { href: '' };
 		const toggleRepositories = {
 			dataset: {}, title: '',
 			setAttribute: () => {},
@@ -703,11 +739,16 @@ suite('Extension Test Suite', () => {
 			acquireVsCodeApi: () => ({ getState: () => undefined }),
 			document: {
 				getElementById: (id: string) => id === 'checks-app' ? appSelect
-					: id === 'run-checks-button' ? runButton : toggleRepositories,
+					: id === 'checks-home-app' ? homeAppSelect
+					: id === 'run-checks-button' ? runButton
+					: id === 'run-checks-home-button' ? homeRunButton : toggleRepositories,
 				querySelectorAll: () => [],
 				addEventListener: () => {}
 			}
 		});
+		homeAppSelect.value = 'repo/api';
+		homeSelectionChanged();
+		assert.strictEqual(homeRunButton.href, 'command:lokalyft.runChecks?%5B%22repo%2Fapi%22%5D');
 		appSelect.value = 'other/api';
 		selectionChanged();
 		assert.strictEqual(runButton.href, 'command:lokalyft.runChecks?%5B%22other%2Fapi%22%5D');
@@ -760,6 +801,120 @@ suite('Extension Test Suite', () => {
 		first.toggle();
 		assert.strictEqual(toggleAll.label, 'Collapse All');
 		assert.deepStrictEqual(JSON.parse(JSON.stringify(state)), { collapsedRepositories: ['second'], other: true });
+	});
+
+	test('tiles open a section view, Back returns, and the view survives refreshes', async () => {
+		const extension = vscode.extensions.getExtension('lokalyft.lokalyft');
+		assert.ok(extension);
+		const script = await readFile(path.join(extension.extensionPath, 'resources', 'sidebar.js'), 'utf8');
+		let state: { activeView?: string } = {};
+		const render = () => {
+			const views = ['home', 'services', 'checks'].map(view => ({ dataset: { view }, hidden: view !== 'home' }));
+			const buttons = ['checks', 'home'].map(openView => ({
+				dataset: { openView }, click: () => {},
+				addEventListener(_name: string, listener: () => void) { this.click = listener; }
+			}));
+			runInNewContext(script, {
+				acquireVsCodeApi: () => ({ getState: () => state, setState: (value: typeof state) => { state = value; } }),
+				window: { scrollTo: () => {} },
+				document: {
+					getElementById: () => ({ dataset: {}, setAttribute: () => {}, addEventListener: () => {} }),
+					querySelector: () => null,
+					querySelectorAll: (selector: string) => selector === '[data-view]' ? views
+						: selector === '[data-open-view]' ? buttons : [],
+					addEventListener: () => {}
+				}
+			});
+			return { visible: () => views.filter(view => !view.hidden).map(view => view.dataset.view), buttons };
+		};
+		let page = render();
+		assert.deepStrictEqual(Array.from(page.visible()), ['home']);
+		page.buttons[0].click();
+		assert.deepStrictEqual(Array.from(page.visible()), ['checks']);
+		page = render();
+		assert.deepStrictEqual(Array.from(page.visible()), ['checks']);
+		page.buttons[1].click();
+		assert.deepStrictEqual(Array.from(page.visible()), ['home']);
+		assert.deepStrictEqual(Array.from(render().visible()), ['home']);
+	});
+
+	test('app search filters rows without losing collapsed groups across refreshes', async () => {
+		const extension = vscode.extensions.getExtension('lokalyft.lokalyft');
+		assert.ok(extension);
+		const script = await readFile(path.join(extension.extensionPath, 'resources', 'sidebar.js'), 'utf8');
+		let state: Record<string, unknown> = { collapsedRepositories: ['shop'] };
+		const render = () => {
+			const rows = ['web', 'api'].map(textContent => ({ querySelector: () => ({ textContent }), hidden: false }));
+			const group = { dataset: { repository: 'shop' }, open: true, hidden: false, toggle: () => {},
+				querySelectorAll: () => rows,
+				addEventListener(_name: string, listener: () => void) { this.toggle = listener; } };
+			const listeners: Record<string, () => void> = {};
+			const search = { value: '', focused: false, focus() { this.focused = true; },
+				addEventListener: (name: string, listener: () => void) => { listeners[name] = listener; } };
+			const empty = { hidden: true };
+			const other = { dataset: {}, setAttribute: () => {}, addEventListener: () => {} };
+			runInNewContext(script, {
+				acquireVsCodeApi: () => ({ getState: () => state, setState: (value: typeof state) => { state = value; } }),
+				document: {
+					getElementById: (id: string) => id === 'service-search' ? search : id === 'service-search-empty' ? empty : other,
+					querySelectorAll: (selector: string) => selector === '.service-group' ? [group] : [],
+					addEventListener: () => {}
+				}
+			});
+			const type = (value: string) => { search.value = value; listeners.input(); group.toggle(); };
+			return { rows, group, search, empty, type };
+		};
+		let page = render();
+		page.type('API');
+		assert.deepStrictEqual(page.rows.map(row => row.hidden), [true, false]);
+		assert.strictEqual(page.group.open, true);
+		page = render();
+		assert.strictEqual(page.search.value, 'API');
+		assert.strictEqual(page.search.focused, true);
+		assert.deepStrictEqual(page.rows.map(row => row.hidden), [true, false]);
+		page.type('missing');
+		assert.strictEqual(page.group.hidden, true);
+		assert.strictEqual(page.empty.hidden, false);
+		page.type('');
+		assert.deepStrictEqual(page.rows.map(row => row.hidden), [false, false]);
+		assert.strictEqual(page.group.open, false);
+		assert.deepStrictEqual(Array.from(state.collapsedRepositories as string[]), ['shop']);
+	});
+
+	test('each app shows log counts and remembers whether its logs are expanded', async () => {
+		const config = parseConfig(JSON.stringify({ repositories: [{ name: 'repo', mainBranch: 'main', url: 'source', packageManager: 'npm', apps: [{ name: 'web', directory: '.' }] }] }));
+		const html = sidebarHtml('style', 'source', [], [], config.repositories, new Set(), undefined, '', new Map([
+			['repo/web', { captured: true, errors: 2, warnings: 1, logs: [], severityCounts: {} } as unknown as AppRun]
+		]));
+		assert.match(html, /aria-label="Logs for repo\/web: 2 errors, 1 warning"/);
+		assert.match(html, /class="log-toggle-count error"[\s\S]*?<\/svg>2<\/span><span class="log-toggle-count warning"[\s\S]*?<\/svg>1<\/span>/);
+		const noCapture = sidebarHtml('style', 'source', [], [], config.repositories);
+		assert.match(noCapture, /class="log-toggle-count error"[\s\S]*?<\/svg>--<\/span><span class="log-toggle-count warning"[\s\S]*?<\/svg>--<\/span>/);
+		assert.match(html, /<div class="service-logs" data-service-logs="repo\/web" hidden>/);
+		const extension = vscode.extensions.getExtension('lokalyft.lokalyft');
+		assert.ok(extension);
+		const script = await readFile(path.join(extension.extensionPath, 'resources', 'sidebar.js'), 'utf8');
+		let state: { expandedApps?: string[] } = {};
+		const render = () => {
+			const panel = { dataset: { serviceLogs: 'repo/web' }, hidden: true };
+			const button = { dataset: { logToggle: 'repo/web' }, click: () => {}, setAttribute: () => {},
+				addEventListener(_name: string, listener: () => void) { this.click = listener; } };
+			runInNewContext(script, {
+				acquireVsCodeApi: () => ({ getState: () => state, setState: (value: typeof state) => { state = value; } }),
+				document: {
+					getElementById: () => ({ dataset: {}, setAttribute: () => {}, addEventListener: () => {} }),
+					querySelectorAll: (selector: string) => selector === '[data-log-toggle]' ? [button]
+						: selector === '[data-service-logs]' ? [panel] : [],
+					addEventListener: () => {}
+				}
+			});
+			return { panel, button };
+		};
+		render().button.click();
+		const page = render();
+		assert.strictEqual(page.panel.hidden, false);
+		page.button.click();
+		assert.strictEqual(render().panel.hidden, true);
 	});
 
 	test('top-level panel expansion state survives sidebar refreshes independently', async () => {

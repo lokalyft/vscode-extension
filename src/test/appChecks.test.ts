@@ -43,7 +43,46 @@ suite('Code checks', () => {
 		assert.match(html, /Issues found \(1\)/);
 		assert.match(html, /src\/&lt;file&gt;\.ts/);
 		assert.match(html, /Line 2<\/strong><span>&lt;unsafe&gt;/);
-		assert.match(sidebarHtml('style', 'source'), /No checks run yet\.<\/strong><p>Click Run Checks to inspect your project\./);
+		const initialHtml = sidebarHtml('style', 'source', [], [], [{
+			name: 'repo', mainBranch: 'main', url: 'source', packageManager: 'npm',
+			apps: [{ name: 'web', directory: '.' }]
+		}]);
+		assert.match(initialHtml, /No checks run yet\.<\/strong><p>Click Run Checks to inspect your project\./);
+		assert.match(initialHtml, /class="view-tile-shell checks-tile-shell">[\s\S]*?data-open-view="checks"[\s\S]*?<\/button><div class="checks-form checks-home-form">/);
+		assert.match(initialHtml, /<select id="checks-home-app" aria-label="App to check">[\s\S]*?<option value="repo\/web" selected>web<\/option>/);
+		assert.match(initialHtml, /id="run-checks-home-button" href="command:lokalyft\.runChecks\?%5B%22repo%2Fweb%22%5D"/);
+		const reportHtml = sidebarHtml('style', 'source', [], [], [{
+			name: 'repo', mainBranch: 'main', url: 'source', packageManager: 'npm',
+			apps: [{ name: 'web', directory: '.' }]
+		}], new Set(), undefined, '', new Map(), { app: 'repo/web', checks: [{ name: 'ESLint', status: 'Completed' }] });
+		assert.match(reportHtml, /data-open-view="checks"[\s\S]*?<\/button><div class="checks-form checks-home-form">/);
+		assert.match(reportHtml, /<option value="repo\/web" selected>web<\/option>/);
+		assert.match(reportHtml, /id="run-checks-home-button" href="command:lokalyft\.runChecks\?%5B%22repo%2Fweb%22%5D"/);
+	});
+
+	test('hides the dashboard form description after a scan starts', () => {
+		const repositories = [{
+			name: 'repo', mainBranch: 'main', url: 'source', packageManager: 'npm' as const,
+			apps: [{ name: 'web', directory: '.' }]
+		}];
+		const render = (status: string, severities: string[]) => sidebarHtml('style', 'source', [], [], repositories,
+			new Set(), undefined, '', new Map(), { app: 'repo/web', checks: [{ name: 'ESLint', status }] },
+			severities.map(severity => ({ file: 'index.ts', line: 1, message: 'Issue', severity })));
+		const dashboard = (html: string) => html.slice(html.indexOf('class="view-tile-shell checks-tile-shell"'), html.indexOf('</nav>'));
+		for (const [html, tone] of [
+			[render('Completed', []), 'good'],
+			[render('Completed', ['Warning']), 'warning'],
+			[render('Completed', ['Error']), 'error']
+		]) {
+			assert.ok(dashboard(html).includes(`checks-tile has-result ${tone}`));
+			assert.doesNotMatch(dashboard(html), /checks-tools|Run TypeScript, ESLint, and Prettier/);
+			assert.match(dashboard(html), /id="checks-home-app"/);
+			assert.match(dashboard(html), /id="run-checks-home-button"/);
+			assert.match(html.slice(html.indexOf('data-view="checks"')), /checks-tools[\s\S]*?Run TypeScript, ESLint, and Prettier/);
+		}
+		const running = render('Running', ['Warning']);
+		assert.doesNotMatch(dashboard(running), /checks-tools|Run TypeScript, ESLint, and Prettier/);
+		assert.match(running.slice(running.indexOf('data-view="checks"')), /checks-tools[\s\S]*?Run TypeScript, ESLint, and Prettier/);
 	});
 
 	test('shows all run issues in the sidebar beyond the previous limit', async () => {

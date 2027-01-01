@@ -168,6 +168,8 @@ suite('Dependency audit', () => {
 		const html = render(audit);
 		assert.match(html, /Dependency Audit/);
 		assert.match(html, /command:lokalyft\.runAudit\?%5B%22repo%2Fweb%22%5D/);
+		assert.match(html, /data-open-view="audit">[\s\S]*?<\/button><div class="audit-form audit-home-form">/);
+		assert.match(html, /id="run-audit-home-button" href="command:lokalyft\.runAudit\?%5B%22repo%2Fweb%22%5D"/);
 		assert.doesNotMatch(html, /<option value="repo\/disabled"/);
 		assert.match(html, /data-audit-filter="high"/);
 		assert.match(html, /<strong>example @ 1\.0\.0<\/strong>/);
@@ -177,7 +179,17 @@ suite('Dependency audit', () => {
 		assert.match(html, /Recommendation: Upgrade to 1\.1\.0/);
 		assert.match(render({ ...audit, advisories: [{ ...audit.advisories[0], recommendation: undefined }] }),
 			/Recommendation: Use a patched version \(&gt;=1\.1\.0\)/);
-		assert.match(render(undefined), /No audit run yet/);
+		const initial = render(undefined);
+		assert.doesNotMatch(initial, /audit-last-run[^>]*>No audit run yet/);
+		assert.match(initial, /class="checks-result-heading"><svg class="checks-empty-icon"[\s\S]*?<strong>No audit run yet\.<\/strong><p>Click Run Audit to inspect your dependencies\./);
+		assert.match(initial, /id="audit-home-app" aria-label="App to audit">[\s\S]*?<option value="repo\/web" selected>web<\/option>/);
+		assert.match(initial, /id="run-audit-home-button" href="command:lokalyft\.runAudit\?%5B%22repo%2Fweb%22%5D"/);
+		const running = render({ ...audit, status: 'running' });
+		assert.doesNotMatch(running, /id="run-audit(?:-home)?-button"/);
+		assert.equal((running.match(/Running Audit\.\.\./g) ?? []).length, 2);
+		const noApps = sidebarHtml('style', 'source');
+		assert.match(noApps, /id="audit-home-app" disabled aria-label="App to audit"/);
+		assert.doesNotMatch(noApps, /id="run-audit-home-button"/);
 		const npmHtml = render({ ...audit, packageManager: 'npm',
 			advisories: [{ ...audit.advisories[0], cves: [] }] });
 		assert.match(npmHtml, /Last run: npm audit/);
@@ -219,6 +231,9 @@ suite('Dependency audit', () => {
 		let change = () => {};
 		const select = { value: 'repo/web', addEventListener: (_: string, listener: () => void) => { change = listener; } };
 		const run = { href: '' };
+		let homeChange = () => {};
+		const homeSelect = { value: 'repo/web', addEventListener: (_: string, listener: () => void) => { homeChange = listener; } };
+		const homeRun = { href: '' };
 		const button = (filter: string) => ({
 			dataset: { auditFilter: filter }, pressed: '', click: () => {},
 			setAttribute(_: string, value: string) { this.pressed = value; },
@@ -232,7 +247,8 @@ suite('Dependency audit', () => {
 		runInNewContext(script, {
 			acquireVsCodeApi: () => ({ getState: () => state, setState: (value: typeof state) => { state = value; } }),
 			document: {
-				getElementById: (id: string) => id === 'audit-app' ? select : id === 'run-audit-button' ? run : toggle,
+				getElementById: (id: string) => id === 'audit-app' ? select : id === 'run-audit-button' ? run
+					: id === 'audit-home-app' ? homeSelect : id === 'run-audit-home-button' ? homeRun : toggle,
 				querySelectorAll: (selector: string) => selector === '[data-audit-filter]' ? [all, high]
 					: selector === '[data-audit-severity]' ? [critical, highItem] : [],
 				querySelector: () => ({ hidden: true }),
@@ -247,5 +263,8 @@ suite('Dependency audit', () => {
 		select.value = 'repo/api';
 		change();
 		assert.equal(run.href, 'command:lokalyft.runAudit?%5B%22repo%2Fapi%22%5D');
+		homeSelect.value = 'repo/other';
+		homeChange();
+		assert.equal(homeRun.href, 'command:lokalyft.runAudit?%5B%22repo%2Fother%22%5D');
 	});
 });

@@ -39,7 +39,7 @@ export function sidebarHtml(stylesheetUri: string, cspSource: string, clonedRepo
 				</summary>
 				<div class="repository-panel-content">
 					${names.length ? `<ul>${names.map(name => `<li>${repoIcon}<span class="repository-name">${escapeHtml(name)}</span><span class="repository-status">${pending ? 'Pending' : 'Cloned'}</span></li>`).join('')}</ul>` : '<p>No repositories</p>'}
-					${pending && names.length ? `<a class="secondary-button clone-pending" href="command:lokalyft.setupRepositories">${cloneIcon}Clone Pending</a>` : ''}
+					${pending ? `<a class="secondary-button clone-pending" href="command:lokalyft.setupRepositories">${cloneIcon}Clone Pending</a>` : ''}
 				</div>
 			</details>`;
 	const serviceGroups = repositories.map(repository => ({
@@ -86,10 +86,11 @@ export function sidebarHtml(stylesheetUri: string, cspSource: string, clonedRepo
 	const errors = diagnostics.filter(diagnostic => diagnostic.severity === 'Error').length;
 	const warnings = diagnostics.filter(diagnostic => diagnostic.severity === 'Warning').length;
 	const issueCount = (count: number, label: string) => `${count} ${label}${count === 1 ? '' : 's'}`;
+	const scorePercent = (score: { earned: number; total: number }) => Math.floor(score.earned * 10000 / score.total) / 100;
 	const scoreCard = (check: CheckReport['checks'][number]) => {
 		const score = check.score;
-		const percent = score ? Math.floor(score.earned * 10000 / score.total) / 100 : undefined;
-		const previous = check.previousScore ? Math.floor(check.previousScore.earned * 10000 / check.previousScore.total) / 100 : undefined;
+		const percent = score ? scorePercent(score) : undefined;
+		const previous = check.previousScore ? scorePercent(check.previousScore) : undefined;
 		const difference = percent !== undefined && previous !== undefined ? Math.round((percent - previous) * 100) / 100 : undefined;
 		const label = check.name === 'TypeScript' ? 'typed identifiers' : check.name === 'ESLint' ? 'clean files' : 'formatted files';
 		const detail = check.name === 'Prettier'
@@ -148,24 +149,32 @@ export function sidebarHtml(stylesheetUri: string, cspSource: string, clonedRepo
 		return `<div class="log-analysis">
 				<span class="log-title">Log Analysis</span>
 				${analyzing
-					? `<span class="log-pill neutral"><span class="log-spinner" aria-hidden="true"></span>${run?.analyzing ? 'Refreshing...' : 'Analyzing...'}</span>`
-					: `${pill('error', result?.errors)}${pill('warning', result?.warnings)}`}
+				? `<span class="log-pill neutral"><span class="log-spinner" aria-hidden="true"></span>${run?.analyzing ? 'Refreshing...' : 'Analyzing...'}</span>`
+				: `${pill('error', result?.errors)}${pill('warning', result?.warnings)}`}
 				${analyzing || !runningApps.has(app)
-					? `<span class="analyze-button disabled" aria-disabled="true">${button}</span>`
-					: `<a class="analyze-button" href="${commandLink('lokalyft.analyzeLogs', app)}" aria-label="Refresh logs for ${name}">${button}</a>`}
+				? `<span class="analyze-button disabled" aria-disabled="true">${button}</span>`
+				: `<a class="analyze-button" href="${commandLink('lokalyft.analyzeLogs', app)}" aria-label="Refresh logs for ${name}">${button}</a>`}
 				<span class="log-message" role="status">${analyzing
-					? run?.analyzing ? 'Refreshing log report...' : 'Running log analysis on build output...'
-					: result
-						? analysisMessage(result)
-						: !run ? 'No analysis run yet &bull; Run the app to start'
+				? run?.analyzing ? 'Refreshing log report...' : 'Running log analysis on build output...'
+				: result
+					? analysisMessage(result)
+					: !run ? 'No analysis run yet &bull; Run the app to start'
 						: run.incomplete ? 'Logs could not be captured &bull; Check terminal shell integration'
-						: 'No output captured &bull; Run the app to analyze its logs'}</span>
+							: 'No output captured &bull; Run the app to analyze its logs'}</span>
 			</div>
 			${logs.length ? `<details class="app-logs" data-log-app="${name}">
 				<summary>View log report (${logs.length} recent ${logs.length === 1 ? 'issue' : 'issues'})</summary>
 				<div class="log-severity-report" aria-label="Issues by severity">${severityReport}</div>
 				<ul>${logs.map(log => `<li class="app-log ${log.severity}"><strong>${log.severity[0].toUpperCase()}${log.severity.slice(1)}</strong>${escapeHtml(log.message)}<div class="app-log-meta"><time data-captured-at="${log.capturedAt}" datetime="${new Date(log.capturedAt).toISOString()}">Calculating...</time> &bull; ${log.location ? `File: ${escapeHtml(log.location.file)}:${log.location.line}` : 'File and line unavailable'}</div></li>`).join('')}</ul>
 			</details>` : ''}`;
+	};
+	const logToggle = (app: string) => {
+		const run = runs.get(app);
+		const result = run?.captured ? run : undefined;
+		const count = (level: 'error' | 'warning', total: number | undefined) =>
+			`<span class="log-toggle-count ${level}">${level === 'error' ? errorIcon : warningIcon}${total ?? '--'}</span>`;
+		const label = `Logs for ${escapeHtml(app)}: ${result ? `${issueCount(result.errors, 'error')}, ${issueCount(result.warnings, 'warning')}` : 'no counts yet'}`;
+		return `<button type="button" class="log-toggle" data-log-toggle="${escapeHtml(app)}" aria-expanded="false" aria-label="${label}" title="${label}">${count('error', result?.errors)}${count('warning', result?.warnings)}<svg class="log-toggle-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>`;
 	};
 	const serviceRows = (groupServices: typeof services) => groupServices.map(service => {
 		const running = !service.pending && runningApps.has(service.name);
@@ -178,22 +187,124 @@ export function sidebarHtml(stylesheetUri: string, cspSource: string, clonedRepo
 				${isHost ? '<span class="service-host-label">Host</span>' : ''}
 				<span class="service-status ${service.pending ? 'needs-cloning' : running ? 'running' : ''}">${!service.repositoryEnabled ? 'Repository disabled' : !service.enabled ? 'Disabled' : service.pending ? 'Needs cloning' : running ? 'Running' : 'Stopped'}</span>
 			</div>
-			<div class="service-actions">${service.pending
+			<div class="service-actions">${service.pending || !service.editable ? '' : logToggle(service.name)}${service.pending
 				? '<a class="service-button clone-service" href="command:lokalyft.setupRepositories">Clone to Run</a>'
 				: `${!service.enabled || !service.repositoryEnabled
 					? `<span class="service-button icon-action run-service disabled" aria-disabled="true" aria-label="Run ${name}" title="Run ${name}">${runIcon}</span>`
 					: running
-					? `<a class="service-button icon-action run-service" href="${commandLink('lokalyft.rerunApp', service.name)}" aria-label="Rerun ${name}" title="Rerun ${name}">${rerunIcon}</a>`
-					: `<a class="service-button icon-action run-service" href="${commandLink('lokalyft.runApp', service.name)}" aria-label="Run ${name}" title="Run ${name}">${runIcon}</a>`}
+						? `<a class="service-button icon-action run-service" href="${commandLink('lokalyft.rerunApp', service.name)}" aria-label="Rerun ${name}" title="Rerun ${name}">${rerunIcon}</a>`
+						: `<a class="service-button icon-action run-service" href="${commandLink('lokalyft.runApp', service.name)}" aria-label="Run ${name}" title="Run ${name}">${runIcon}</a>`}
 				${running
 					? `<a class="service-button icon-action stop-service" href="${commandLink('lokalyft.stopApp', service.name)}" aria-label="Stop ${name}" title="Stop ${name}">${stopIcon}</a>`
 					: `<span class="service-button icon-action stop-service disabled" aria-disabled="true" aria-label="Stop ${name}" title="Stop ${name}">${stopIcon}</span>`}
 				${running ? `<a class="service-button service-terminal" href="${commandLink('lokalyft.showAppTerminal', service.name)}" aria-label="Show terminal for ${name}" title="Show terminal for ${name}">${terminalIcon}</a>` : ''}`}
 				${service.editable ? `<a class="service-button icon-action edit-service" href="${commandLink('lokalyft.editAppRunSettings', service.name)}" aria-label="Edit run settings for ${name}" title="Edit run settings for ${name}">${editIcon}</a>` : ''}
 			</div>
-			${service.pending || !service.editable ? '' : logAnalysis(service.name)}
+			${service.pending || !service.editable ? '' : `<div class="service-logs" data-service-logs="${name}" hidden>${logAnalysis(service.name)}</div>`}
 		</li>`;
 	}).join('');
+	type TileStat = { label: string; value: string | number; tone?: string; detail?: string; progress?: { value: number; max: number } };
+	const tile = (view: string, icon: string, title: string, badge: string, stats: TileStat[], details: string[], badgeTone?: 'good' | 'warning' | 'error') => `
+			<button type="button" class="view-tile ${view}-tile${badgeTone ? ` has-result ${badgeTone}` : ''}" data-open-view="${view}">
+				<span class="view-tile-header">${icon}<strong>${title}</strong><span class="view-tile-badge">${badge}</span><span class="view-tile-chevron" aria-hidden="true">&#8250;</span></span>
+				${stats.length ? `<span class="view-tile-stats">${stats.map(stat => `<span class="view-tile-stat${stat.tone ? ` ${stat.tone}` : ''}"><b>${stat.value}</b> <span>${stat.label}</span>${stat.progress ? `<progress max="${stat.progress.max}" value="${stat.progress.value}" aria-label="${stat.label}: ${stat.value}"></progress>` : ''}${stat.detail ? `<span class="view-tile-stat-detail">${stat.detail}</span>` : ''}</span>`).join('')}</span>` : ''}
+				${details.map(detail => `<span class="view-tile-detail">${detail}</span>`).join('')}
+			</button>`;
+	const capturedRuns = services.flatMap(service => {
+		const run = service.pending ? undefined : runs.get(service.name);
+		return run?.captured ? [run] : [];
+	});
+	const logTotal = (level: 'errors' | 'warnings') => capturedRuns.length ? capturedRuns.reduce((total, run) => total + run[level], 0) : undefined;
+	const pendingApps = services.filter(service => service.pending).length;
+	const servicesTile = `<div class="view-tile-shell">${tile('services', servicesIcon, 'App Services',
+		`${issueCount(services.length, 'app')} &bull; ${runningCount ? 'Active' : 'Idle'}`, [
+		{ label: services.length === 1 ? 'App' : 'Apps', value: services.length, tone: 'app' },
+		{ label: 'Running', value: runningCount, tone: 'running' },
+		{ label: 'Log errors', value: logTotal('errors') ?? '--', tone: 'error' },
+		{ label: 'Log warnings', value: logTotal('warnings') ?? '--', tone: 'warning' }
+	], pendingApps ? [`${pendingApps} awaiting cloning`] : [])}
+		${runningApps.size
+			? `<a class="service-button icon-action stop-service tile-service-action" href="command:lokalyft.stopApps" aria-label="Stop All" title="Stop All">${stopIcon}</a>`
+			: `<a class="service-button icon-action run-service tile-service-action" href="command:lokalyft.runApps" aria-label="Run All" title="Run All">${runIcon}</a>`}
+		<div class="view-tile-host"><span>Host: ${hostApp ? escapeHtml(hostApp) : 'Not set'}</span><a class="secondary-button" href="command:lokalyft.setHostApp">${hostApp ? 'Change Host' : 'Configure Host'}</a></div>
+	</div>`;
+	const timeAgo = (startedAt: number) => `<time data-captured-at="${startedAt}" datetime="${new Date(startedAt).toISOString()}">just now</time>`;
+	const checksRunning = checkReport?.checks.some(check => check.status === 'Starting' || check.status.startsWith('Running'));
+	const checksFailed = checkReport?.checks.some(check => check.status.startsWith('Check failed'));
+	const checksStatus = !checkReport ? 'Not run yet' : checksRunning ? 'Running checks...'
+		: `${checksFailed ? 'Some checks failed &bull; ' : ''}${issueCount(errors, 'error')} &bull; ${issueCount(warnings, 'warning')}`;
+	const checksBadgeTone = checkReport && !checksRunning
+		? checksFailed || errors > 0 ? 'error' : warnings > 0 ? 'warning' : 'good'
+		: undefined;
+	const checksTileSummary = tile('checks', checksIcon, 'Code Checks', checksStatus, checkReport ? checkReport.checks.map(check => ({
+		label: escapeHtml(check.name),
+		tone: check.name === 'TypeScript' ? 'tool typescript' : check.name === 'ESLint' ? 'tool eslint' : check.name === 'Prettier' ? 'tool prettier' : undefined,
+		value: check.score ? `${scorePercent(check.score)}%` : 'N/A',
+		...(check.score ? { progress: { value: check.score.earned, max: check.score.total } } : {}),
+		...(check.name === 'Prettier' && check.warnings !== undefined ? { detail: `${issueCount(check.warnings, 'file')} unformatted` } : {})
+	})) : [], checkReport ? [
+		checksStatus,
+		`${escapeHtml(checkReport.app)}${checkReport.startedAt !== undefined ? ` &bull; ${timeAgo(checkReport.startedAt)}` : ''}`
+	] : [], checksBadgeTone);
+	const checksForm = (home = false) => `<div class="checks-form${home ? ' checks-home-form' : ''}">
+		<div class="checks-app-row">
+			<label class="checks-app-label" for="${home ? 'checks-home-app' : 'checks-app'}">App</label>
+			<div class="checks-select-wrap">
+				${folderIcon}
+				<select id="${home ? 'checks-home-app' : 'checks-app'}"${checkApps.length ? '' : ' disabled'} aria-label="App to check">
+					${checkApps.length ? checkApps.map(app => `<option value="${escapeHtml(app.id)}"${app.id === selectedCheckApp ? ' selected' : ''}>${escapeHtml((checkAppNameCounts.get(app.app) ?? 0) > 1 ? app.id : app.app)}</option>`).join('')
+			: '<option value="">No enabled apps</option>'}
+				</select>
+				<span class="checks-select-chevron" aria-hidden="true">&#9662;</span>
+			</div>
+		</div>
+		${home && checkReport ? '' : `<div class="checks-tools" aria-label="Checks that may run">
+			<span class="checks-tool typescript"><span></span>TypeScript</span>
+			<span class="checks-tool eslint"><span></span>ESLint</span>
+			<span class="checks-tool prettier"><span></span>Prettier</span>
+		</div>
+		<p>Run TypeScript, ESLint, and Prettier checks using local tools when available, or bundled tools otherwise. TypeScript requires a configuration. Issues will appear below.</p>`}
+		${selectedCheckApp
+			? `<a class="service-button run-service checks-run-button" id="${home ? 'run-checks-home-button' : 'run-checks-button'}" href="${commandLink('lokalyft.runChecks', selectedCheckApp)}">${runIcon}Run Checks</a>`
+			: `<span class="service-button run-service checks-run-button disabled" aria-disabled="true">${runIcon}Run Checks</span>`}
+	</div>`;
+	const checksTile = `<div class="view-tile-shell checks-tile-shell">${checksTileSummary}${checksForm(true)}</div>`;
+	const auditStatus = !auditReport ? 'Not run yet' : auditReport.status === 'running' ? 'Running audit...'
+		: auditReport.status === 'failed' ? 'Last audit failed'
+			: advisories.length === 1 ? '1 vulnerability' : `${advisories.length} vulnerabilities`;
+	const auditBadgeTone = auditReport?.status === 'failed' ? 'error'
+		: auditReport?.status === 'completed'
+			? advisories.some(item => item.severity === 'critical' || item.severity === 'high') ? 'error'
+				: advisories.length ? 'warning' : 'good'
+			: undefined;
+	const auditForm = (home = false) => `<div class="audit-form${home ? ' audit-home-form' : ''}">
+		<div class="checks-app-row">
+			<label class="checks-app-label" for="${home ? 'audit-home-app' : 'audit-app'}">App</label>
+			<div class="checks-select-wrap">${folderIcon}
+				<select id="${home ? 'audit-home-app' : 'audit-app'}"${checkApps.length ? '' : ' disabled'} aria-label="App to audit">
+					${checkApps.length ? checkApps.map(app => `<option value="${escapeHtml(app.id)}"${app.id === selectedAuditApp ? ' selected' : ''}>${escapeHtml((checkAppNameCounts.get(app.app) ?? 0) > 1 ? app.id : app.app)}</option>`).join('') : '<option value="">No enabled apps</option>'}
+				</select><span class="checks-select-chevron" aria-hidden="true">&#9662;</span>
+			</div>
+		</div>
+		${selectedAuditApp && auditReport?.status !== 'running'
+			? `<a class="service-button run-service checks-run-button" id="${home ? 'run-audit-home-button' : 'run-audit-button'}" href="${commandLink('lokalyft.runAudit', selectedAuditApp)}">${runIcon}Run Audit</a>`
+			: `<span class="service-button run-service checks-run-button disabled" aria-disabled="true">${runIcon}${auditReport?.status === 'running' ? 'Running Audit...' : 'Run Audit'}</span>`}
+	</div>`;
+	const auditTileSummary = tile('audit', shieldIcon, 'Dependency Audit', auditStatus, auditReport?.status === 'completed'
+		? auditSeverities.filter(severity => severity !== 'info' || auditCounts.get(severity)).map(severity => ({
+			label: severity[0].toUpperCase() + severity.slice(1),
+			value: auditCounts.get(severity) ?? 0,
+			tone: auditCounts.get(severity) ? severity === 'critical' || severity === 'high' ? 'error' : 'warning' : undefined,
+			...(auditCounts.get(severity) ? { progress: { value: auditCounts.get(severity)!, max: advisories.length } } : {})
+		})) : [], auditReport ? [
+			auditStatus,
+			`${escapeHtml(auditReport.app)} &bull; ${auditReport.packageManager} &bull; ${timeAgo(auditReport.startedAt)}`
+		] : [], auditBadgeTone);
+	const auditTile = `<div class="view-tile-shell audit-tile-shell">${auditTileSummary}${auditForm(true)}</div>`;
+	const repositoriesTile = tile('repositories', folderIcon.replace('repository-icon', 'panel-header-icon'), 'Repositories',
+		`${clonedRepositories.length} cloned${pendingRepositories.length ? ` &bull; ${pendingRepositories.length} pending` : ''}`, [],
+		[`${pendingRepositories.length ? `${pendingRepositories.length} awaiting cloning &bull; ` : ''}${clonedRepositories.length} ${clonedRepositories.length === 1 ? 'repository' : 'repositories'} ready to use`]);
+	const backButton = '<button type="button" class="back-button" data-open-view="home"><span aria-hidden="true">&#8592;</span> Back to dashboard</button>';
 	return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -206,25 +317,39 @@ export function sidebarHtml(stylesheetUri: string, cspSource: string, clonedRepo
 </head>
 <body>
 	<main aria-label="Lokalyft actions">
-		<section class="repository-counts" aria-label="Repository counts">
+		<div class="view" data-view="home">
+		<nav class="view-tiles" aria-label="Tools">
+			${repositoriesTile}
+			${servicesTile}
+			${checksTile}
+			${auditTile}
+		</nav>
+		</div>
+		<section class="view" data-view="repositories" aria-label="Repositories" hidden>
+		${backButton}
+		<div class="repository-counts">
 			${repositoryList('Cloned Repositories', clonedRepositories, false)}
-			${repositoryList('Pending cloning', pendingRepositories, true)}
+			${pendingRepositories.length ? repositoryList('Pending cloning', pendingRepositories, true) : ''}
+		</div>
 		</section>
-		<details class="services-panel" aria-label="App Services" open data-panel="services">
-			<summary class="services-header">
+		<section class="view" data-view="services" aria-label="App Services" hidden>
+		${backButton}
+		<div class="services-panel">
+			<div class="services-header">
 				<div class="services-header-content">
 					${servicesIcon}<h2>App Services <span>(${services.length})</span></h2>
 					<span class="service-status">${runningCount ? 'Active' : 'Idle'} &middot; ${runningCount}/${services.length} Running</span>
 				</div>
-			</summary>
+			</div>
 			<div class="service-content">
+				${services.length ? '<div class="service-search"><input type="search" id="service-search" placeholder="Search apps" aria-label="Search apps by app or repository name"></div>' : ''}
 				<div class="service-actions all-actions">
 					<a class="service-button run-service" href="command:lokalyft.runApps">&#9654; Run All</a>
 					${runningApps.size
-						? '<a class="service-button stop-service" href="command:lokalyft.stopApps">&#9632; Stop All</a>'
-						: '<span class="service-button disabled" aria-disabled="true">&#9632; Stop All</span>'}
+			? '<a class="service-button stop-service" href="command:lokalyft.stopApps">&#9632; Stop All</a>'
+			: '<span class="service-button disabled" aria-disabled="true">&#9632; Stop All</span>'}
 					<span class="host-controls">
-						<a class="service-button host-service" href="command:lokalyft.setHostApp">${hostApp ? 'Change Host' : 'Set Host'}</a>
+						<a class="service-button secondary-button host-service" href="command:lokalyft.setHostApp">${hostApp ? 'Change Host' : 'Set Host'}</a>
 						<button class="host-help" type="button" aria-label="About the host app" aria-describedby="host-hint">?</button>
 						<span class="host-hint" id="host-hint" role="tooltip">Optional: Choose a host app to open its URL in your browser when running apps.</span>
 					</span>
@@ -235,36 +360,19 @@ export function sidebarHtml(stylesheetUri: string, cspSource: string, clonedRepo
 					</summary>
 					<ul class="service-list">${serviceRows(group.services)}</ul>
 				</details>`).join('') : '<p class="services-empty">No app services configured.</p>'}
+				<p class="services-empty" id="service-search-empty" role="status" hidden>No apps match your search.</p>
 			</div>
-		</details>
-		<details class="services-panel checks-panel" open data-panel="checks">
-			<summary class="services-header checks-header"><div class="services-header-content">${checksIcon}<h2>Code Checks</h2><span class="checks-local-badge">Local</span></div></summary>
+		</div>
+		</section>
+		<section class="view" data-view="checks" aria-label="Code Checks" hidden>
+		${backButton}
+		<div class="services-panel checks-panel">
+			<div class="services-header checks-header"><div class="services-header-content">${checksIcon}<h2>Code Checks</h2><span class="checks-local-badge">Local</span></div></div>
 			<div class="checks-content">
-				<div class="checks-form">
-					<div class="checks-app-row">
-						<label class="checks-app-label" for="checks-app">App</label>
-						<div class="checks-select-wrap">
-							${folderIcon}
-							<select id="checks-app"${checkApps.length ? '' : ' disabled'} aria-label="App to check">
-								${checkApps.length ? checkApps.map(app => `<option value="${escapeHtml(app.id)}"${app.id === selectedCheckApp ? ' selected' : ''}>${escapeHtml((checkAppNameCounts.get(app.app) ?? 0) > 1 ? app.id : app.app)}</option>`).join('')
-									: '<option value="">No enabled apps</option>'}
-							</select>
-							<span class="checks-select-chevron" aria-hidden="true">&#9662;</span>
-						</div>
-					</div>
-					<div class="checks-tools" aria-label="Checks that may run">
-						<span class="checks-tool typescript"><span></span>TypeScript</span>
-						<span class="checks-tool eslint"><span></span>ESLint</span>
-						<span class="checks-tool prettier"><span></span>Prettier</span>
-					</div>
-					<p>Run TypeScript, ESLint, and Prettier checks using local tools when available, or bundled tools otherwise. TypeScript requires a configuration. Issues will appear below.</p>
-					${selectedCheckApp
-						? `<a class="service-button run-service checks-run-button" id="run-checks-button" href="${commandLink('lokalyft.runChecks', selectedCheckApp)}">${runIcon}Run Checks</a>`
-						: `<span class="service-button run-service checks-run-button disabled" aria-disabled="true">${runIcon}Run Checks</span>`}
-				</div>
+				${checksForm()}
 				<div class="checks-results">
 					${checkReport
-						? `<div class="checks-result-heading checks-run-summary">${clockIcon}<div><div class="checks-run-title"><strong>Last run: ${escapeHtml(checkReport.app)}</strong>${checkReport.startedAt !== undefined ? `<time data-captured-at="${checkReport.startedAt}" datetime="${new Date(checkReport.startedAt).toISOString()}" aria-label="Run started">just now</time>` : ''}</div></div></div>
+			? `<div class="checks-result-heading checks-run-summary">${clockIcon}<div><div class="checks-run-title"><strong>Last run: ${escapeHtml(checkReport.app)}</strong>${checkReport.startedAt !== undefined ? `<time data-captured-at="${checkReport.startedAt}" datetime="${new Date(checkReport.startedAt).toISOString()}" aria-label="Run started">just now</time>` : ''}</div></div></div>
 							<div class="checks-scores" aria-label="Code check scores">${checkReport.checks.map(scoreCard).join('')}</div>
 							<div class="checks-issue-toolbar"><p class="checks-issue-count">Issues found (${diagnostics.length})</p>
 							${diagnostics.length ? `<div class="checks-filters" role="group" aria-label="Filter code check issues">
@@ -273,33 +381,27 @@ export function sidebarHtml(stylesheetUri: string, cspSource: string, clonedRepo
 								<button type="button" data-check-filter="warning" aria-pressed="false">Warnings (${warnings})</button>
 							</div>` : ''}</div>
 							${diagnostics.length ? `<div class="checks-groups">${groupedIssues}${formattingIssues}</div><p class="checks-filter-empty" hidden>No issues match this filter.</p>` : '<p>No issues found.</p>'}`
-						: `<div class="checks-result-heading">${clockIcon}<div><strong>No checks run yet.</strong><p>Click Run Checks to inspect your project.</p></div></div>`}
+			: `<div class="checks-result-heading">${clockIcon}<div><strong>No checks run yet.</strong><p>Click Run Checks to inspect your project.</p></div></div>`}
 				</div>
 			</div>
-		</details>
-		<details class="services-panel audit-panel" open data-panel="audit">
-			<summary class="services-header"><div class="services-header-content">${shieldIcon}<h2>Dependency Audit</h2>
-				${auditReport?.status === 'completed' ? `<span class="audit-badge${advisories.length ? ' has-issues' : ''}"><span class="status-dot"></span>${issueCount(advisories.length, 'vulnerability')}</span>` : ''}</div></summary>
+		</div>
+		</section>
+		<section class="view" data-view="audit" aria-label="Dependency Audit" hidden>
+		${backButton}
+		<div class="services-panel audit-panel">
+			<div class="services-header"><div class="services-header-content">${shieldIcon}<h2>Dependency Audit</h2>
+				${auditReport?.status === 'completed' ? `<span class="audit-badge${advisories.length ? ' has-issues' : ''}"><span class="status-dot"></span>${issueCount(advisories.length, 'vulnerability')}</span>` : ''}</div></div>
 			<div class="audit-content">
-				<p class="audit-last-run">${auditReport ? `Last run: ${auditReport.packageManager} audit &bull; ${escapeHtml(auditReport.app)} &bull; <time data-captured-at="${auditReport.startedAt}" datetime="${new Date(auditReport.startedAt).toISOString()}">just now</time>` : 'No audit run yet.'}</p>
-				<div class="checks-app-row">
-					<label class="checks-app-label" for="audit-app">App</label>
-					<div class="checks-select-wrap">${folderIcon}
-						<select id="audit-app"${checkApps.length ? '' : ' disabled'} aria-label="App to audit">
-							${checkApps.length ? checkApps.map(app => `<option value="${escapeHtml(app.id)}"${app.id === selectedAuditApp ? ' selected' : ''}>${escapeHtml((checkAppNameCounts.get(app.app) ?? 0) > 1 ? app.id : app.app)}</option>`).join('') : '<option value="">No enabled apps</option>'}
-						</select><span class="checks-select-chevron" aria-hidden="true">&#9662;</span>
-					</div>
-				</div>
-				${selectedAuditApp && auditReport?.status !== 'running'
-					? `<a class="service-button run-service checks-run-button" id="run-audit-button" href="${commandLink('lokalyft.runAudit', selectedAuditApp)}">${runIcon}Run Audit</a>`
-					: `<span class="service-button run-service checks-run-button disabled" aria-disabled="true">${runIcon}${auditReport?.status === 'running' ? 'Running Audit...' : 'Run Audit'}</span>`}
+				${auditReport ? `<p class="audit-last-run">Last run: ${auditReport.packageManager} audit &bull; ${escapeHtml(auditReport.app)} &bull; <time data-captured-at="${auditReport.startedAt}" datetime="${new Date(auditReport.startedAt).toISOString()}">just now</time></p>` : ''}
+				${auditForm()}
+				${!auditReport ? `<div class="checks-results"><div class="checks-result-heading">${clockIcon}<div><strong>No audit run yet.</strong><p>Click Run Audit to inspect your dependencies.</p></div></div></div>` : ''}
 				${auditReport?.status === 'running' ? `<p role="status">Running ${auditReport.packageManager} audit...</p>`
-					: auditReport?.status === 'failed' ? `<p class="audit-error" role="alert">Audit failed: ${escapeHtml(auditReport.error ?? 'Unknown error')}</p>`
-					: auditReport?.status === 'completed' ? `
+			: auditReport?.status === 'failed' ? `<p class="audit-error" role="alert">Audit failed: ${escapeHtml(auditReport.error ?? 'Unknown error')}</p>`
+				: auditReport?.status === 'completed' ? `
 					<div class="audit-scores" aria-label="Vulnerabilities by severity">${auditSeverities.filter(severity => severity !== 'info' || auditCounts.get(severity)).map(severity => {
-						const count = auditCounts.get(severity) ?? 0;
-						return `<div class="audit-score ${severity}"><strong>${severity}</strong><b>${count}</b><span>Vulnerabilities</span><progress max="${Math.max(advisories.length, 1)}" value="${count}" aria-label="${severity}: ${count}"></progress></div>`;
-					}).join('')}</div>
+					const count = auditCounts.get(severity) ?? 0;
+					return `<div class="audit-score ${severity}"><strong>${severity}</strong><b>${count}</b><span>Vulnerabilities</span><progress max="${Math.max(advisories.length, 1)}" value="${count}" aria-label="${severity}: ${count}"></progress></div>`;
+				}).join('')}</div>
 					<div class="checks-issue-toolbar"><p class="checks-issue-count">Vulnerabilities (${advisories.length})</p>
 						${advisories.length ? `<div class="checks-filters audit-filters" role="group" aria-label="Filter vulnerabilities"><button type="button" data-audit-filter="all" aria-pressed="true">All (${advisories.length})</button>${auditSeverities.filter(severity => auditCounts.get(severity)).map(severity => `<button type="button" class="${severity}" data-audit-filter="${severity}" aria-pressed="false">${severity[0].toUpperCase() + severity.slice(1)} (${auditCounts.get(severity)})</button>`).join('')}</div>` : ''}</div>
 					${advisories.length ? `<div class="audit-list">${advisories.map(item => `<article class="audit-advisory" data-audit-severity="${item.severity}">
@@ -311,7 +413,8 @@ export function sidebarHtml(stylesheetUri: string, cspSource: string, clonedRepo
 					</article>`).join('')}</div><p class="audit-filter-empty" hidden>No vulnerabilities match this filter.</p>` : '<p>No vulnerabilities found.</p>'}`
 					: ''}
 			</div>
-		</details>
+		</div>
+		</section>
 	</main>
 </body>
 </html>`;
@@ -354,8 +457,8 @@ function analysisMessage({ errors, warnings, incomplete }: AppRun): string {
 	}
 	const message = !warnings ? `${count(errors, 'build error')} detected; no warnings`
 		: !errors ? `No errors detected; ${count(warnings, 'warning')} found`
-		: errors === 1 ? `1 build error, ${count(warnings, 'warning')} detected`
-		: `Last analysis: ${errors + warnings} issues identified in build output`;
+			: errors === 1 ? `1 build error, ${count(warnings, 'warning')} detected`
+				: `Last analysis: ${errors + warnings} issues identified in build output`;
 	return `${message}${partial}`;
 }
 
@@ -433,7 +536,7 @@ export class LokalyftSidebarProvider implements vscode.WebviewViewProvider {
 		private readonly checks: () => CheckReport | undefined = () => undefined,
 		private readonly checkResults: () => { uri: vscode.Uri; diagnostic: vscode.Diagnostic }[] = () => [],
 		private readonly audit: () => AuditReport | undefined = () => undefined
-	) {}
+	) { }
 
 	async resolveWebviewView(view: vscode.WebviewView): Promise<void> {
 		this.view = view;
@@ -494,7 +597,7 @@ export class LokalyftSidebarProvider implements vscode.WebviewViewProvider {
 		const resources = vscode.Uri.joinPath(this.extensionUri, 'resources');
 		const stylesheet = view.webview.asWebviewUri(vscode.Uri.joinPath(resources, 'sidebar.css')).toString();
 		const script = view.webview.asWebviewUri(vscode.Uri.joinPath(resources, 'sidebar.js')).toString();
-		const logo = view.webview.asWebviewUri(vscode.Uri.joinPath(resources, 'lokalyft.svg')).toString();
+		const logo = view.webview.asWebviewUri(vscode.Uri.joinPath(resources, 'lokalyft-logo.jpg')).toString();
 		let state: ConfigurationState;
 		try {
 			const contents = await vscode.workspace.fs.readFile(await this.configurationUri());
@@ -513,7 +616,7 @@ export class LokalyftSidebarProvider implements vscode.WebviewViewProvider {
 			fileKey: uri.toString(),
 			severity: diagnostic.severity === vscode.DiagnosticSeverity.Error ? 'Error'
 				: diagnostic.severity === vscode.DiagnosticSeverity.Warning ? 'Warning'
-				: diagnostic.severity === vscode.DiagnosticSeverity.Information ? 'Info' : 'Hint',
+					: diagnostic.severity === vscode.DiagnosticSeverity.Information ? 'Info' : 'Hint',
 			rank: diagnostic.severity
 		})).sort((a, b) => a.rank - b.rank);
 		view.webview.html = state.kind === 'configured' || this.showingActions

@@ -16,7 +16,8 @@
     "dist/extension.js",
     "dist/check-tools/node_modules/**",
     ".lokalyft.config.json",
-    "resources/lokalyft.svg",
+    "resources/lokalyft-icon.png",
+    "resources/lokalyft-logo.jpg",
     "resources/typeCoverage.js",
     "resources/sidebar.css",
     "resources/sidebar.js"
@@ -27,7 +28,7 @@
         {
           "id": "lokalyft",
           "title": "Lokalyft",
-          "icon": "resources/lokalyft.svg"
+          "icon": "resources/lokalyft-icon.png"
         }
       ]
     },
@@ -37,7 +38,7 @@
           "id": "lokalyft.actions",
           "name": "Lokalyft",
           "type": "webview",
-          "icon": "resources/lokalyft.svg"
+          "icon": "resources/lokalyft-icon.png"
         }
       ]
     },

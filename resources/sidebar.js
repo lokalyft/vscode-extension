@@ -4,9 +4,50 @@ const state = vscode.getState() ?? {};
 const collapsedRepositories = new Set(state.collapsedRepositories ?? []);
 const collapsedPanels = new Set(state.collapsedPanels ?? []);
 const expandedLogs = new Set(state.expandedLogs ?? []);
+const expandedApps = new Set(state.expandedApps ?? []);
+for (const button of document.querySelectorAll('[data-log-toggle]')) {
+	const app = button.dataset.logToggle;
+	const panel = [...document.querySelectorAll('[data-service-logs]')].find(item => item.dataset.serviceLogs === app);
+	const show = expanded => {
+		panel.hidden = !expanded;
+		button.setAttribute('aria-expanded', String(expanded));
+	};
+	show(expandedApps.has(app));
+	button.addEventListener('click', () => {
+		const expanded = panel.hidden;
+		if (expanded) {
+			expandedApps.add(app);
+		} else {
+			expandedApps.delete(app);
+		}
+		show(expanded);
+		vscode.setState({ ...vscode.getState(), expandedApps: [...expandedApps] });
+	});
+}
 let hiddenLogSeverities = state.hiddenLogSeverities ?? [];
 const groups = [...document.querySelectorAll('.service-group')];
 const toggleRepositories = document.getElementById('toggle-repositories');
+
+const views = [...document.querySelectorAll('[data-view]')];
+const showView = name => {
+	const active = views.some(view => view.dataset.view === name) ? name : 'home';
+	for (const view of views) {
+		view.hidden = view.dataset.view !== active;
+	}
+};
+showView(state.activeView);
+for (const button of document.querySelectorAll('[data-open-view]')) {
+	button.addEventListener('click', () => {
+		const target = button.dataset.openView;
+		const previous = vscode.getState()?.activeView;
+		showView(target);
+		vscode.setState({ ...vscode.getState(), activeView: target });
+		window.scrollTo(0, 0);
+		document.querySelector(target === 'home'
+			? `[data-open-view="${previous}"]`
+			: `[data-view="${target}"] .back-button`)?.focus();
+	});
+}
 
 const captureTimes = document.querySelectorAll('time[data-captured-at]');
 if (captureTimes.length) {
@@ -124,6 +165,10 @@ function saveCollapsedRepositories() {
 for (const group of groups) {
 	group.open = !collapsedRepositories.has(group.dataset.repository);
 	group.addEventListener('toggle', () => {
+		// Groups are expanded temporarily while searching, so keep the saved state.
+		if (state.serviceSearch) {
+			return;
+		}
 		if (group.open) {
 			collapsedRepositories.delete(group.dataset.repository);
 		} else {
@@ -149,20 +194,61 @@ toggleRepositories.addEventListener('click', () => {
 	updateToggleRepositories();
 });
 
-const checksApp = document.getElementById('checks-app');
-const runChecksButton = document.getElementById('run-checks-button');
-if (checksApp && runChecksButton && typeof checksApp.value === 'string') {
-	checksApp.addEventListener('change', () => {
-		runChecksButton.href = `command:lokalyft.runChecks?${encodeURIComponent(JSON.stringify([checksApp.value]))}`;
+const serviceSearch = document.getElementById('service-search');
+if (serviceSearch && typeof serviceSearch.value === 'string') {
+	const empty = document.getElementById('service-search-empty');
+	const applySearch = () => {
+		const query = serviceSearch.value.trim().toLowerCase();
+		state.serviceSearch = query;
+		let matches = 0;
+		for (const group of groups) {
+			let groupMatches = 0;
+			for (const row of group.querySelectorAll('.service-row')) {
+				const name = `${group.dataset.repository}/${row.querySelector('.service-name').textContent}`;
+				row.hidden = !name.toLowerCase().includes(query);
+				if (!row.hidden) { groupMatches++; }
+			}
+			group.hidden = query !== '' && groupMatches === 0;
+			group.open = query !== '' || !collapsedRepositories.has(group.dataset.repository);
+			matches += groupMatches;
+		}
+		empty.hidden = query === '' || matches !== 0;
+		toggleRepositories.disabled = query !== '' || !groups.length;
+		updateToggleRepositories();
+	};
+	const saveSearch = focused => vscode.setState({ ...vscode.getState(), serviceSearch: serviceSearch.value, serviceSearchFocused: focused });
+	serviceSearch.value = state.serviceSearch ?? '';
+	applySearch();
+	serviceSearch.addEventListener('input', () => {
+		applySearch();
+		saveSearch(true);
 	});
+	serviceSearch.addEventListener('focus', () => saveSearch(true));
+	serviceSearch.addEventListener('blur', () => saveSearch(false));
+	// Sidebar refreshes replace the page, so return the cursor to an active search.
+	if (state.serviceSearchFocused) {
+		serviceSearch.focus();
+	}
 }
 
-const auditApp = document.getElementById('audit-app');
-const runAuditButton = document.getElementById('run-audit-button');
-if (auditApp && runAuditButton && typeof auditApp.value === 'string') {
-	auditApp.addEventListener('change', () => {
-		runAuditButton.href = `command:lokalyft.runAudit?${encodeURIComponent(JSON.stringify([auditApp.value]))}`;
-	});
+for (const [appId, buttonId] of [['checks-app', 'run-checks-button'], ['checks-home-app', 'run-checks-home-button']]) {
+	const app = document.getElementById(appId);
+	const button = document.getElementById(buttonId);
+	if (app && button && typeof app.value === 'string' && 'href' in button) {
+		app.addEventListener('change', () => {
+			button.href = `command:lokalyft.runChecks?${encodeURIComponent(JSON.stringify([app.value]))}`;
+		});
+	}
+}
+
+for (const [appId, buttonId] of [['audit-app', 'run-audit-button'], ['audit-home-app', 'run-audit-home-button']]) {
+	const app = document.getElementById(appId);
+	const button = document.getElementById(buttonId);
+	if (app && button && typeof app.value === 'string' && 'href' in button) {
+		app.addEventListener('change', () => {
+			button.href = `command:lokalyft.runAudit?${encodeURIComponent(JSON.stringify([app.value]))}`;
+		});
+	}
 }
 
 const auditFilters = [...document.querySelectorAll('[data-audit-filter]')];
